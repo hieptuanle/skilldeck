@@ -10,6 +10,7 @@ Reads one declarative `skills.toml` in your skills repository (combining host pr
 - **Native GPUI visual matrix (`skilldeck gui`)**:
   - **By Agent view**: rows = every discovered skill (`in-repo`, `repo-skill`, `external`, `linked-repo`, `local`), columns = configured agents (`agents`, `claude`, `codex`, `gemini`, `grok`, plus local consumers like OpenClaw / Hermes).
   - **By Host view**: queries configured SSH peers (`skilldeck status --json`) in parallel — zero daemon, zero open ports.
+  - **Config view**: visual 3-step pipeline (`Sources → Host Policy → Targets`) explaining what `skills.toml` does per host, interactive toggles for host tiers/agents/external packs, inline forms to add/remove `[[repo_skills]]` and `[[external]]` entries, and a live raw `skills.toml` preview.
   - **Filters & search**: filter by source, tier, `Issues only`, or type anywhere to search.
   - **Inspector drawer**: click any skill for its parsed `SKILL.md` description, origin, canonical path, per-agent symlink status, markdown preview, and quick open/sync actions.
 - **Agent-native CLI (`--no-default-features` for headless servers)**:

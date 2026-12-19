@@ -1,6 +1,9 @@
 //! Native GPUI visual matrix for skilldeck: skills x agents & hosts.
 
+mod config_view;
 mod theme;
+
+use config_view::{AddExternalForm, AddRepoForm, FormField};
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -121,6 +124,7 @@ pub fn run(repo_dir: PathBuf) -> anyhow::Result<()> {
 enum ViewMode {
     ByAgent,
     ByHost,
+    Config,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -185,17 +189,22 @@ struct PeerState {
 }
 
 struct Gathered {
+    manifest: Manifest,
+    manifest_raw: Option<String>,
     local: HostSnapshot,
     peers: Vec<PeerState>,
 }
 
-fn gather_local_only(repo_dir: &PathBuf) -> Result<HostSnapshot, String> {
+fn gather_local_only(repo_dir: &PathBuf) -> Result<(Manifest, Option<String>, HostSnapshot), String> {
     let manifest = Manifest::load(repo_dir).map_err(|e| format!("{e:#}"))?;
-    Ok(scanner::scan_local(&manifest, repo_dir, None))
+    let raw = std::fs::read_to_string(repo_dir.join("skills.toml")).ok();
+    let local = scanner::scan_local(&manifest, repo_dir, None);
+    Ok((manifest, raw, local))
 }
 
 fn gather_all(repo_dir: &PathBuf) -> Result<Gathered, String> {
     let manifest = Manifest::load(repo_dir).map_err(|e| format!("{e:#}"))?;
+    let manifest_raw = std::fs::read_to_string(repo_dir.join("skills.toml")).ok();
     let (self_host, _) = manifest.detect_host(None);
     let peers_cfg = manifest.peer_hosts(&self_host);
 
@@ -214,25 +223,38 @@ fn gather_all(repo_dir: &PathBuf) -> Result<Gathered, String> {
         })
         .collect();
 
-    Ok(Gathered { local, peers })
+    Ok(Gathered {
+        manifest,
+        manifest_raw,
+        local,
+        peers,
+    })
 }
 
 pub struct SkilldeckView {
-    repo_dir: PathBuf,
-    local: Option<HostSnapshot>,
+    pub repo_dir: PathBuf,
+    pub manifest: Option<Manifest>,
+    pub manifest_raw: Option<String>,
+    pub local: Option<HostSnapshot>,
     peers: Vec<PeerState>,
     error: Option<String>,
     refreshing: bool,
     syncing: bool,
-    flash: Option<(bool, String)>,
+    pub flash: Option<(bool, String)>,
     view_mode: ViewMode,
     source_filter: SourceFilter,
     tier_filter: TierFilter,
     search: String,
     search_active: bool,
     selected_skill: Option<String>,
+    pub config_focus_host: Option<String>,
+    pub show_raw_toml: bool,
+    pub add_repo_form: Option<AddRepoForm>,
+    pub add_ext_form: Option<AddExternalForm>,
+    pub focused_field: Option<FormField>,
+    pub confirm_delete: Option<String>,
     root_focus: FocusHandle,
-    mono: SharedString,
+    pub mono: SharedString,
 }
 
 impl SkilldeckView {
@@ -261,6 +283,8 @@ impl SkilldeckView {
 
         Self {
             repo_dir,
+            manifest: None,
+            manifest_raw: None,
             local: None,
             peers: Vec::new(),
             error: None,
@@ -273,6 +297,12 @@ impl SkilldeckView {
             search: String::new(),
             search_active: false,
             selected_skill: None,
+            config_focus_host: None,
+            show_raw_toml: true,
+            add_repo_form: None,
+            add_ext_form: None,
+            focused_field: None,
+            confirm_delete: None,
             root_focus: cx.focus_handle(),
             mono: SharedString::from(mono),
         }
@@ -295,7 +325,9 @@ impl SkilldeckView {
                     if fetch_peers {
                         gather_all(&repo_dir)
                     } else {
-                        gather_local_only(&repo_dir).map(|local| Gathered {
+                        gather_local_only(&repo_dir).map(|(manifest, manifest_raw, local)| Gathered {
+                            manifest,
+                            manifest_raw,
                             local,
                             peers: Vec::new(),
                         })
@@ -308,6 +340,8 @@ impl SkilldeckView {
                 match res {
                     Ok(g) => {
                         v.error = None;
+                        v.manifest = Some(g.manifest);
+                        v.manifest_raw = g.manifest_raw;
                         v.local = Some(g.local);
                         if fetch_peers {
                             v.peers = g.peers;
@@ -321,7 +355,7 @@ impl SkilldeckView {
         .detach();
     }
 
-    fn trigger_sync(&mut self, pull: bool, cx: &mut Context<Self>) {
+    pub fn trigger_sync(&mut self, pull: bool, cx: &mut Context<Self>) {
         if self.syncing {
             return;
         }
@@ -404,9 +438,63 @@ impl SkilldeckView {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+
+        // Support Cmd+V / Ctrl+V paste into active form fields
+        if (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control) && key == "v" {
+            if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                let clean = clip.replace(['\r', '\n'], "");
+                if self.view_mode == ViewMode::Config {
+                    if let Some(buf) = self.active_form_field_mut() {
+                        buf.push_str(&clean);
+                        cx.notify();
+                    }
+                } else {
+                    self.search_active = true;
+                    self.search.push_str(&clean);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
         if ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control {
             return;
         }
+
+        // Route typing to Config inline forms when open
+        if self.view_mode == ViewMode::Config && self.focused_field.is_some() {
+            match key {
+                "tab" => {
+                    self.cycle_form_field();
+                    cx.notify();
+                }
+                "enter" => {
+                    self.submit_active_form(cx);
+                }
+                "backspace" => {
+                    if let Some(buf) = self.active_form_field_mut() {
+                        buf.pop();
+                        cx.notify();
+                    }
+                }
+                _ => {
+                    if let Some(ch) = &ev.keystroke.key_char {
+                        if !ch.is_empty() && ch.chars().all(|c| !c.is_control()) {
+                            if let Some(buf) = self.active_form_field_mut() {
+                                buf.push_str(ch);
+                                cx.notify();
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
+        if self.view_mode == ViewMode::Config {
+            return;
+        }
+
         if key == "backspace" {
             if !self.search.is_empty() {
                 self.search.pop();
@@ -428,7 +516,7 @@ impl SkilldeckView {
         }
     }
 
-    fn render_badge(
+    pub(crate) fn render_badge(
         &self,
         label: impl Into<SharedString>,
         color: HslaColor,
@@ -734,7 +822,7 @@ impl SkilldeckView {
 }
 
 #[derive(Clone, Copy)]
-struct HslaColor(gpui::Hsla);
+pub(crate) struct HslaColor(pub(crate) gpui::Hsla);
 
 impl Render for SkilldeckView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -781,7 +869,13 @@ impl Render for SkilldeckView {
             .track_focus(&self.root_focus)
             .on_action(cx.listener(|v, _: &Refresh, _, cx| v.refresh(cx)))
             .on_action(cx.listener(|v, _: &CloseInspector, _, cx| {
-                if !v.search.is_empty() {
+                if v.add_repo_form.is_some() || v.add_ext_form.is_some() {
+                    v.add_repo_form = None;
+                    v.add_ext_form = None;
+                    v.focused_field = None;
+                } else if v.confirm_delete.is_some() {
+                    v.confirm_delete = None;
+                } else if !v.search.is_empty() {
                     v.search.clear();
                     v.search_active = false;
                 } else {
@@ -906,6 +1000,32 @@ impl Render for SkilldeckView {
                                                 v.refresh(cx);
                                             }))
                                             .child("By Host"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("mode-config")
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(4.0))
+                                            .cursor_pointer()
+                                            .bg(if view_mode == ViewMode::Config {
+                                                alpha(p.accent, 0.22)
+                                            } else {
+                                                alpha(p.bg, 0.0)
+                                            })
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if view_mode == ViewMode::Config {
+                                                p.accent
+                                            } else {
+                                                p.muted
+                                            })
+                                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                                                v.view_mode = ViewMode::Config;
+                                                v.selected_skill = None;
+                                                cx.notify();
+                                            }))
+                                            .child("Config"),
                                     ),
                             )
                             // Sync button
@@ -949,8 +1069,8 @@ impl Render for SkilldeckView {
                             ),
                     ),
             )
-            // Filter bar
-            .child(
+            // Filter bar (only in ByAgent / ByHost views)
+            .when(view_mode != ViewMode::Config, |el| el.child(
                 div()
                     .px(px(16.0))
                     .py(px(8.0))
@@ -1084,7 +1204,7 @@ impl Render for SkilldeckView {
                                 .child(tf.label())
                         }),
                     ),
-            )
+            ))
             // Flash banner
             .when_some(self.flash.clone(), |el, (ok, msg)| {
                 let col = if ok { p.good } else { p.bad };
@@ -1127,8 +1247,16 @@ impl Render for SkilldeckView {
                         .child(format!("Error loading skills.toml: {err}")),
                 )
             })
-            // Main area: Matrix + optional Inspector
-            .child(
+            // Main area: Config view OR Matrix + optional Inspector
+            .child(if view_mode == ViewMode::Config {
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .child(self.render_config_view(p, cx))
+                    .into_any_element()
+            } else {
                 div()
                     .flex_1()
                     .min_h(px(0.0))
@@ -1137,8 +1265,9 @@ impl Render for SkilldeckView {
                     .child(self.render_matrix(p, cx))
                     .when_some(selected_record, |el, rec| {
                         el.child(self.render_inspector(&rec, p, cx))
-                    }),
-            )
+                    })
+                    .into_any_element()
+            })
     }
 }
 
@@ -1307,6 +1436,7 @@ impl SkilldeckView {
                     )
                     .into_any_element()
             }
+            ViewMode::Config => div().into_any_element(),
             ViewMode::ByHost => {
                 // Build host columns: local + peers (plus each host's consumers)
                 let mut host_names: Vec<(String, Option<&HostSnapshot>, Option<&str>)> =

@@ -234,6 +234,81 @@ pub fn set_skill_tier(repo_dir: &Path, name: &str, new_tier: &str) -> Result<Mut
     bail!("skill '{name}' not found in skills/<tier>/ or [[repo_skills]]")
 }
 
+pub fn toggle_host_tier(repo_dir: &Path, host: &str, tier: &str) -> Result<MutationResult> {
+    let mut manifest = Manifest::load(repo_dir)?;
+    let cfg = manifest
+        .hosts
+        .get_mut(host)
+        .ok_or_else(|| anyhow::anyhow!("host '{host}' not found in skills.toml"))?;
+    let action = if let Some(pos) = cfg.tiers.iter().position(|t| t == tier) {
+        cfg.tiers.remove(pos);
+        "disabled"
+    } else {
+        cfg.tiers.push(tier.to_string());
+        "enabled"
+    };
+    manifest.save(repo_dir)?;
+    Ok(MutationResult {
+        action: format!("{action} host tier"),
+        name: format!("{host}:{tier}"),
+        detail: format!("{action} tier '{tier}' on host '{host}'"),
+    })
+}
+
+pub fn toggle_host_agent(repo_dir: &Path, host: &str, agent: &str) -> Result<MutationResult> {
+    let mut manifest = Manifest::load(repo_dir)?;
+    let cfg = manifest
+        .hosts
+        .get_mut(host)
+        .ok_or_else(|| anyhow::anyhow!("host '{host}' not found in skills.toml"))?;
+    let action = if let Some(pos) = cfg.agents.iter().position(|a| a == agent) {
+        cfg.agents.remove(pos);
+        "disabled"
+    } else {
+        cfg.agents.push(agent.to_string());
+        "enabled"
+    };
+    manifest.save(repo_dir)?;
+    Ok(MutationResult {
+        action: format!("{action} host agent"),
+        name: format!("{host}:{agent}"),
+        detail: format!("{action} agent '{agent}' on host '{host}'"),
+    })
+}
+
+pub fn toggle_host_external(repo_dir: &Path, host: &str) -> Result<MutationResult> {
+    let mut manifest = Manifest::load(repo_dir)?;
+    let cfg = manifest
+        .hosts
+        .get_mut(host)
+        .ok_or_else(|| anyhow::anyhow!("host '{host}' not found in skills.toml"))?;
+    cfg.external = !cfg.external;
+    let state = if cfg.external { "enabled" } else { "disabled" };
+    manifest.save(repo_dir)?;
+    Ok(MutationResult {
+        action: format!("{state} host external"),
+        name: host.to_string(),
+        detail: format!("{state} external packs on host '{host}'"),
+    })
+}
+
+pub fn toggle_external_pack_enabled(repo_dir: &Path, source: &str) -> Result<MutationResult> {
+    let mut manifest = Manifest::load(repo_dir)?;
+    let pack = manifest
+        .external
+        .iter_mut()
+        .find(|p| p.source == source)
+        .ok_or_else(|| anyhow::anyhow!("external pack '{source}' not found in skills.toml"))?;
+    pack.enabled = !pack.enabled;
+    let state = if pack.enabled { "enabled" } else { "disabled" };
+    manifest.save(repo_dir)?;
+    Ok(MutationResult {
+        action: format!("{state} external pack"),
+        name: source.to_string(),
+        detail: format!("{state} external pack '{source}'"),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
