@@ -1,6 +1,6 @@
 # skilldeck
 
-Unified AI agent skills manager across coding agents and machines — single-binary CLI + native [GPUI](https://www.gpui.rs/) desktop matrix.
+Unified AI agent skills manager across coding agents and machines — single-binary **CLI + stdio MCP server + native [GPUI](https://www.gpui.rs/) desktop matrix**.
 
 Reads one declarative `skills.toml` in your skills repository (combining host profiles, agent target directories, `[[repo_skills]]` sparse/local git repos, and `[[external]]` packs) while auto-discovering in-repo skills under `skills/<tier>/*/SKILL.md`.
 
@@ -12,12 +12,15 @@ Reads one declarative `skills.toml` in your skills repository (combining host pr
   - **By Host view**: queries configured SSH peers (`skilldeck status --json`) in parallel — zero daemon, zero open ports.
   - **Filters & search**: filter by source, tier, `Issues only`, or type anywhere to search.
   - **Inspector drawer**: click any skill for its parsed `SKILL.md` description, origin, canonical path, per-agent symlink status, markdown preview, and quick open/sync actions.
-- **Full CLI (`--no-default-features` for headless servers)**:
-  - `skilldeck sync [--pull] [--prune] [--external] [--replace-real] [--dry-run]`
-  - `skilldeck doctor [--json]`
-  - `skilldeck status [--json] [--all]`
-  - `skilldeck service install [--interval 900] | uninstall`
-  - `skilldeck gui`
+- **Agent-native CLI (`--no-default-features` for headless servers)**:
+  - Read: `skilldeck list --json`, `skilldeck show <name> --json`, `skilldeck doctor --json`, `skilldeck status --all --json`
+  - Sync: `skilldeck sync [--pull] [--prune] [--external] [--replace-real] [--dry-run]`
+  - Mutate manifest: `skilldeck add-repo`, `skilldeck add-external`, `skilldeck remove`, `skilldeck set-tier`
+  - Remote execution: `skilldeck --on <host> <subcommand...>`
+  - Built-in agent skill: `skilldeck skill install` (installs `skilldeck/SKILL.md` across configured agent dirs)
+  - Background timer: `skilldeck service install [--interval 900] | uninstall`
+- **Built-in stdio MCP server (`skilldeck mcp`)**:
+  - Exposes 9 typed tools (`list_skills`, `get_skill`, `doctor`, `fleet_status`, `sync_skills`, `add_repo_skill`, `add_external_pack`, `remove_skill_entry`, `set_skill_tier`) with MCP `readOnlyHint`/`destructiveHint` annotations, plus `skilldeck://manifest` and `skilldeck://skill/<name>` resources.
 
 ## Quickstart
 
@@ -43,13 +46,28 @@ repo = "~/projects/my-skills"
 
 (Or set `SKILLDECK_REPO`, pass `--repo <path>`, or run from inside a directory containing `skills.toml`.)
 
-### 3. Sync & inspect
+### 3. Use via CLI, GUI, or MCP
 
 ```bash
 skilldeck doctor
 skilldeck sync --pull --prune
-skilldeck status --all
-skilldeck gui
+skilldeck list --source repo-skill --json
+skilldeck show my-skill --json
+skilldeck skill install        # teach coding agents to use `skilldeck` via SKILL.md
+skilldeck gui                  # launch native GPUI matrix
+```
+
+To wire `skilldeck` as an **MCP server** (Claude Code, Codex, Antigravity, Cursor, OpenClaw, Hermes):
+
+```json
+{
+  "mcpServers": {
+    "skilldeck": {
+      "command": "skilldeck",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 ## Contributing & Secret Protection

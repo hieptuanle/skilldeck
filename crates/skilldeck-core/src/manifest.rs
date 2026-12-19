@@ -90,6 +90,19 @@ impl Manifest {
         Ok(manifest)
     }
 
+    pub fn save(&self, repo_dir: &Path) -> Result<()> {
+        let path = repo_dir.join("skills.toml");
+        let body = toml::to_string_pretty(self).context("failed to serialize skills.toml")?;
+        let content = format!(
+            "# skills.toml — Unified manifest managed by skilldeck\n\n{body}"
+        );
+        let tmp = repo_dir.join(".skills.toml.tmp");
+        fs::write(&tmp, content).with_context(|| format!("failed to write {}", tmp.display()))?;
+        fs::rename(&tmp, &path)
+            .with_context(|| format!("failed to replace {}", path.display()))?;
+        Ok(())
+    }
+
     pub fn detect_host(&self, override_name: Option<&str>) -> (String, HostConfig) {
         if let Some(name) = override_name {
             if let Some(cfg) = self.hosts.get(name) {
