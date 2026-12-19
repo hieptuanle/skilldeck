@@ -11,10 +11,10 @@ use skilldeck_core::scanner::{CellStatus, HostSnapshot, SkillRecord, SourceKind}
 use crate::theme::{Palette, alpha};
 use crate::{SkilldeckView, SkillsPivot, SourceFilter};
 
-const SKILL_COL_W: f32 = 250.0;
-const COUNT_COL_W: f32 = 64.0;
-const DOT_COL_W: f32 = 76.0;
-const HOST_COL_W: f32 = 136.0;
+const SKILL_COL_W: f32 = 224.0;
+const COUNT_COL_W: f32 = 56.0;
+const DOT_COL_W: f32 = 66.0;
+const HOST_COL_W: f32 = 132.0;
 
 impl SkilldeckView {
     pub(crate) fn render_skills_page(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -217,6 +217,7 @@ impl SkilldeckView {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(4.0))
                                     .children(
@@ -484,12 +485,15 @@ impl SkilldeckView {
                                 div()
                                     .w(px(SKILL_COL_W))
                                     .flex_shrink_0()
+                                    .overflow_hidden()
                                     .pr(px(12.0))
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
                                     .child(
                                         div()
+                                            .w_full()
+                                            .truncate()
                                             .text_size(px(13.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if is_selected { p.accent } else { p.text })
@@ -497,6 +501,8 @@ impl SkilldeckView {
                                     )
                                     .child(
                                         div()
+                                            .w_full()
+                                            .truncate()
                                             .text_size(px(11.5))
                                             .text_color(p.subtle)
                                             .child(subtitle),
@@ -661,12 +667,15 @@ impl SkilldeckView {
                                 div()
                                     .w(px(SKILL_COL_W))
                                     .flex_shrink_0()
+                                    .overflow_hidden()
                                     .pr(px(12.0))
                                     .flex()
                                     .flex_col()
                                     .gap(px(2.0))
                                     .child(
                                         div()
+                                            .w_full()
+                                            .truncate()
                                             .text_size(px(13.0))
                                             .font_weight(FontWeight::MEDIUM)
                                             .text_color(if is_selected { p.accent } else { p.text })
@@ -674,6 +683,8 @@ impl SkilldeckView {
                                     )
                                     .child(
                                         div()
+                                            .w_full()
+                                            .truncate()
                                             .text_size(px(11.5))
                                             .text_color(p.subtle)
                                             .child(subtitle),
@@ -751,6 +762,8 @@ impl SkilldeckView {
 
         div()
             .w(px(360.0))
+            .flex_shrink_0()
+            .overflow_hidden()
             .h_full()
             .flex()
             .flex_col()
@@ -825,6 +838,8 @@ impl SkilldeckView {
                 div()
                     .id("insp-body-scroll")
                     .flex_1()
+                    .w_full()
+                    .min_w_0()
                     .overflow_y_scroll()
                     .p(px(18.0))
                     .flex()
@@ -833,11 +848,15 @@ impl SkilldeckView {
                     // Title + description
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(6.0))
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .text_size(px(17.0))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(p.text)
@@ -846,6 +865,8 @@ impl SkilldeckView {
                             .when(!skill.description.is_empty(), |el| {
                                 el.child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
                                         .text_size(px(12.5))
                                         .line_height(px(19.0))
                                         .text_color(p.muted)
@@ -856,6 +877,8 @@ impl SkilldeckView {
                     // Origin & Resolved Path
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(6.0))
@@ -868,6 +891,9 @@ impl SkilldeckView {
                             )
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .overflow_hidden()
                                     .p(px(10.0))
                                     .rounded(px(6.0))
                                     .bg(p.canvas)
@@ -879,6 +905,8 @@ impl SkilldeckView {
                                     .when_some(skill.origin.clone(), |el, o| {
                                         el.child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
                                                 .text_size(px(11.5))
                                                 .text_color(p.muted)
                                                 .child(o),
@@ -887,6 +915,8 @@ impl SkilldeckView {
                                     .when_some(skill.canonical_path.clone(), |el, cp| {
                                         el.child(
                                             div()
+                                                .w_full()
+                                                .min_w_0()
                                                 .font_family(self.mono.clone())
                                                 .text_size(px(11.0))
                                                 .text_color(p.text)
@@ -973,6 +1003,8 @@ impl SkilldeckView {
                     .when(!skill.preview.is_empty(), |el| {
                         el.child(
                             div()
+                                .w_full()
+                                .min_w_0()
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.0))
@@ -985,6 +1017,9 @@ impl SkilldeckView {
                                 )
                                 .child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
+                                        .overflow_hidden()
                                         .p(px(12.0))
                                         .rounded(px(6.0))
                                         .bg(p.canvas)

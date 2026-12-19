@@ -61,7 +61,15 @@ fn check_vulkan() -> anyhow::Result<()> {
     }
 }
 
-pub fn run(repo_dir: PathBuf) -> anyhow::Result<()> {
+#[derive(Debug, Default, Clone)]
+pub struct LaunchOptions {
+    /// Initial screen: overview | skills | skills-machines | config | config-machines | config-repo | config-external | config-agents | raw
+    pub page: Option<String>,
+    /// Optional skill name to pre-select in the Skill Inspector
+    pub select: Option<String>,
+}
+
+pub fn run(repo_dir: PathBuf, opts: LaunchOptions) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     check_vulkan()?;
 
@@ -106,7 +114,7 @@ pub fn run(repo_dir: PathBuf) -> anyhow::Result<()> {
             },
             |window, cx| {
                 window.set_window_title("skilldeck");
-                let view = cx.new(|cx| SkilldeckView::new(repo_dir, window, cx));
+                let view = cx.new(|cx| SkilldeckView::new(repo_dir, opts, window, cx));
                 let focus = view.read(cx).root_focus.clone();
                 window.focus(&focus);
                 view
@@ -254,7 +262,40 @@ pub struct SkilldeckView {
 }
 
 impl SkilldeckView {
-    fn new(repo_dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        repo_dir: PathBuf,
+        opts: LaunchOptions,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (nav_page, skills_pivot, config_section) = match opts.page.as_deref() {
+            Some("skills") | Some("skills-agent") => {
+                (NavPage::Skills, SkillsPivot::ByAgent, ConfigSection::Machines)
+            }
+            Some("skills-machines") | Some("machines") => {
+                (NavPage::Skills, SkillsPivot::ByMachine, ConfigSection::Machines)
+            }
+            Some("config") | Some("config-machines") => {
+                (NavPage::Configuration, SkillsPivot::ByAgent, ConfigSection::Machines)
+            }
+            Some("config-repo") => {
+                (NavPage::Configuration, SkillsPivot::ByAgent, ConfigSection::RepoSkills)
+            }
+            Some("config-external") => (
+                NavPage::Configuration,
+                SkillsPivot::ByAgent,
+                ConfigSection::ExternalPacks,
+            ),
+            Some("config-agents") => (
+                NavPage::Configuration,
+                SkillsPivot::ByAgent,
+                ConfigSection::AgentPaths,
+            ),
+            Some("raw") | Some("toml") => {
+                (NavPage::RawToml, SkillsPivot::ByAgent, ConfigSection::Machines)
+            }
+            _ => (NavPage::Overview, SkillsPivot::ByAgent, ConfigSection::Machines),
+        };
         let fonts = cx.text_system().all_font_names();
         let mono = [
             "JetBrains Mono",
@@ -266,6 +307,12 @@ impl SkilldeckView {
         .into_iter()
         .find(|f| fonts.iter().any(|n| n == f))
         .unwrap_or("monospace");
+
+        let initial_manifest = Manifest::load(&repo_dir).ok();
+        let initial_raw = std::fs::read_to_string(repo_dir.join("skills.toml")).ok();
+        let initial_local = initial_manifest
+            .as_ref()
+            .map(|m| scanner::scan_local(m, &repo_dir, None));
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -279,22 +326,22 @@ impl SkilldeckView {
 
         Self {
             repo_dir,
-            manifest: None,
-            manifest_raw: None,
-            local: None,
+            manifest: initial_manifest,
+            manifest_raw: initial_raw,
+            local: initial_local,
             peers: Vec::new(),
             error: None,
             refreshing: false,
             syncing: false,
             flash: None,
-            nav_page: NavPage::Overview,
-            skills_pivot: SkillsPivot::ByAgent,
-            config_section: ConfigSection::Machines,
+            nav_page,
+            skills_pivot,
+            config_section,
             source_filter: SourceFilter::All,
             issues_only: false,
             search: String::new(),
             search_active: false,
-            selected_skill: None,
+            selected_skill: opts.select,
             config_focus_host: None,
             add_repo_form: None,
             add_ext_form: None,

@@ -161,7 +161,14 @@ enum Cmd {
     /// Run a stdio JSON-RPC 2.0 MCP server for AI agents
     Mcp,
     /// Open the native GPUI skills matrix window
-    Gui,
+    Gui {
+        /// Initial page: overview | skills | skills-machines | config | config-repo | config-external | config-agents | raw
+        #[arg(long)]
+        page: Option<String>,
+        /// Pre-select a skill in the Skill Inspector
+        #[arg(long)]
+        select: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -574,14 +581,15 @@ fn run() -> Result<ExitCode> {
             mcp::run_stdio(&repo_dir, cli.host.as_deref())?;
             Ok(ExitCode::SUCCESS)
         }
-        Cmd::Gui => {
+        Cmd::Gui { page, select } => {
             #[cfg(feature = "gui")]
             {
-                skilldeck_gui::run(repo_dir)?;
+                skilldeck_gui::run(repo_dir, skilldeck_gui::LaunchOptions { page, select })?;
                 Ok(ExitCode::SUCCESS)
             }
             #[cfg(not(feature = "gui"))]
             {
+                let _ = (page, select);
                 anyhow::bail!("skilldeck was built without the `gui` feature")
             }
         }

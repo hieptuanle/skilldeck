@@ -157,6 +157,8 @@ impl SkilldeckView {
 
     fn helper_callout(&self, text: &str, p: Palette) -> impl IntoElement + use<> {
         div()
+            .w_full()
+            .min_w_0()
             .px(px(14.0))
             .py(px(11.0))
             .rounded(px(8.0))
@@ -164,12 +166,14 @@ impl SkilldeckView {
             .border_1()
             .border_color(p.border)
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(10.0))
             .child(
                 div()
+                    .mt(px(1.0))
                     .w(px(18.0))
                     .h(px(18.0))
+                    .flex_shrink_0()
                     .rounded_full()
                     .border_1()
                     .border_color(p.muted)
@@ -183,6 +187,7 @@ impl SkilldeckView {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .text_size(px(12.5))
                     .line_height(px(18.0))
                     .text_color(p.muted)
@@ -375,6 +380,8 @@ impl SkilldeckView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(16.0))
@@ -390,6 +397,8 @@ impl SkilldeckView {
                 let ssh_str = hcfg.ssh.as_deref().unwrap_or("local (no SSH)");
 
                 div()
+                    .w_full()
+                    .min_w_0()
                     .rounded(px(10.0))
                     .bg(p.card)
                     .border_1()
@@ -466,8 +475,10 @@ impl SkilldeckView {
                             .flex()
                             .items_center()
                             .justify_between()
+                            .gap(px(12.0))
                             .child(
                                 div()
+                                    .flex_shrink_0()
                                     .text_size(px(12.5))
                                     .text_color(p.muted)
                                     .child("Hostname Match & SSH Target"),
@@ -475,7 +486,9 @@ impl SkilldeckView {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
+                                    .justify_end()
                                     .gap(px(8.0))
                                     .child(
                                         div()
@@ -633,8 +646,10 @@ impl SkilldeckView {
                                 .flex()
                                 .items_center()
                                 .justify_between()
+                                .gap(px(12.0))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .text_size(px(12.5))
                                         .text_color(p.muted)
                                         .child("Mounted Bots"),
@@ -642,7 +657,9 @@ impl SkilldeckView {
                                 .child(
                                     div()
                                         .flex()
+                                        .flex_wrap()
                                         .items_center()
+                                        .justify_end()
                                         .gap(px(6.0))
                                         .children(hcfg.consumers.iter().map(|c| {
                                             div()
@@ -708,6 +725,8 @@ impl SkilldeckView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(14.0))
@@ -765,6 +784,8 @@ impl SkilldeckView {
                 let confirming = self.confirm_delete.as_deref() == Some(&rs.name);
                 let rm_name = rs.name.clone();
                 div()
+                    .w_full()
+                    .min_w_0()
                     .rounded(px(10.0))
                     .bg(p.card)
                     .border_1()
@@ -883,6 +904,8 @@ impl SkilldeckView {
                     )
                     .child(
                         div()
+                            .w_full()
+                            .min_w_0()
                             .px(px(16.0))
                             .py(px(10.0))
                             .flex()
@@ -892,6 +915,8 @@ impl SkilldeckView {
                                 let sub = rs.path.as_deref().unwrap_or("");
                                 el.child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
                                         .font_family(self.mono.clone())
                                         .text_size(px(11.5))
                                         .text_color(p.muted)
@@ -901,6 +926,8 @@ impl SkilldeckView {
                             .when_some(rs.local_path.clone(), |el, lp| {
                                 el.child(
                                     div()
+                                        .w_full()
+                                        .min_w_0()
                                         .font_family(self.mono.clone())
                                         .text_size(px(11.5))
                                         .text_color(p.text)
@@ -1084,6 +1111,8 @@ impl SkilldeckView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(14.0))
@@ -1195,6 +1224,8 @@ impl SkilldeckView {
             })
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .rounded(px(10.0))
                     .bg(p.card)
                     .border_1()
@@ -1290,6 +1321,8 @@ impl SkilldeckView {
 
     fn render_agents_subtab(&self, manifest: &Manifest, p: Palette) -> impl IntoElement {
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(px(14.0))
@@ -1299,6 +1332,8 @@ impl SkilldeckView {
             ))
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .rounded(px(10.0))
                     .bg(p.card)
                     .border_1()
@@ -1450,7 +1485,9 @@ impl SkilldeckView {
                 div()
                     .id("raw-toml-page-scroll")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .w_full()
+                    .min_w_0()
+                    .overflow_scroll()
                     .p(px(18.0))
                     .rounded(px(10.0))
                     .bg(p.card)
