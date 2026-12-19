@@ -1,13 +1,15 @@
-//! Native GPUI visual matrix for skilldeck: skills x agents & hosts.
+//! Native GPUI desktop app for skilldeck, designed with Google Stitch (Precision Dark).
+//!
+//! Primary navigation lives in a fixed 220px left sidebar:
+//!   WORKSPACE: Overview (sync topology & concepts), Skills (inventory matrix + inspector)
+//!   SETTINGS:  Configuration (guided skills.toml editor), Raw skills.toml
 
 mod config_view;
+mod overview_view;
+mod skills_view;
 mod theme;
 
-use config_view::{AddExternalForm, AddRepoForm, FormField};
-
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::process::Command;
 use std::time::Duration;
 
 use gpui::{
@@ -19,17 +21,16 @@ use gpui::{
 use skilldeck_core::manifest::{HostConfig, Manifest};
 use skilldeck_core::paths;
 use skilldeck_core::remote;
-use skilldeck_core::scanner::{self, CellStatus, HostSnapshot, SkillRecord, SourceKind};
+use skilldeck_core::scanner::{self, HostSnapshot, SkillRecord, SourceKind};
 use skilldeck_core::sync::{self, SyncOptions};
 
+use config_view::{AddExternalForm, AddRepoForm, FormField};
 use theme::{Palette, alpha};
 
-actions!(skilldeck, [Quit, Refresh, CloseInspector, FocusSearch]);
+actions!(skilldeck, [Quit, Refresh, CloseOverlay, FocusSearch]);
 
 const POLL: Duration = Duration::from_secs(45);
-const SKILL_COL_W: f32 = 280.0;
-const AGENT_COL_W: f32 = 104.0;
-const HOST_COL_W: f32 = 148.0;
+const SIDEBAR_W: f32 = 224.0;
 
 #[cfg(target_os = "linux")]
 fn check_vulkan() -> anyhow::Result<()> {
@@ -72,7 +73,7 @@ pub fn run(repo_dir: PathBuf) -> anyhow::Result<()> {
             KeyBinding::new("cmd-r", Refresh, None),
             KeyBinding::new("ctrl-r", Refresh, None),
             KeyBinding::new("f5", Refresh, None),
-            KeyBinding::new("escape", CloseInspector, None),
+            KeyBinding::new("escape", CloseOverlay, None),
             KeyBinding::new("cmd-f", FocusSearch, None),
             KeyBinding::new("ctrl-f", FocusSearch, None),
         ]);
@@ -91,7 +92,7 @@ pub fn run(repo_dir: PathBuf) -> anyhow::Result<()> {
         })
         .detach();
 
-        let bounds = Bounds::centered(None, size(px(1240.0), px(780.0)), cx);
+        let bounds = Bounds::centered(None, size(px(1320.0), px(820.0)), cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -100,7 +101,7 @@ pub fn run(repo_dir: PathBuf) -> anyhow::Result<()> {
                     ..Default::default()
                 }),
                 app_id: Some("skilldeck".into()),
-                window_min_size: Some(size(px(760.0), px(480.0))),
+                window_min_size: Some(size(px(860.0), px(540.0))),
                 ..Default::default()
             },
             |window, cx| {
@@ -121,14 +122,29 @@ pub fn run(repo_dir: PathBuf) -> anyhow::Result<()> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ViewMode {
-    ByAgent,
-    ByHost,
-    Config,
+pub(crate) enum NavPage {
+    Overview,
+    Skills,
+    Configuration,
+    RawToml,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SourceFilter {
+pub(crate) enum SkillsPivot {
+    ByAgent,
+    ByMachine,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ConfigSection {
+    Machines,
+    RepoSkills,
+    ExternalPacks,
+    AgentPaths,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceFilter {
     All,
     InRepo,
     RepoManifest,
@@ -138,18 +154,18 @@ enum SourceFilter {
 }
 
 impl SourceFilter {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             SourceFilter::All => "All",
-            SourceFilter::InRepo => "in-repo",
-            SourceFilter::RepoManifest => "repo-skill",
-            SourceFilter::External => "external",
-            SourceFilter::LinkedRepo => "linked-repo",
-            SourceFilter::Local => "local",
+            SourceFilter::InRepo => "In-Repo",
+            SourceFilter::RepoManifest => "Repo-Linked",
+            SourceFilter::External => "External",
+            SourceFilter::LinkedRepo => "Linked",
+            SourceFilter::Local => "Local",
         }
     }
 
-    fn matches(self, kind: &SourceKind) -> bool {
+    pub(crate) fn matches(self, kind: &SourceKind) -> bool {
         match self {
             SourceFilter::All => true,
             SourceFilter::InRepo => *kind == SourceKind::InRepo,
@@ -161,31 +177,10 @@ impl SourceFilter {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TierFilter {
-    All,
-    Common,
-    Personal,
-    LocalOnly,
-    IssuesOnly,
-}
-
-impl TierFilter {
-    fn label(self) -> &'static str {
-        match self {
-            TierFilter::All => "All tiers",
-            TierFilter::Common => "common",
-            TierFilter::Personal => "personal",
-            TierFilter::LocalOnly => "local-only",
-            TierFilter::IssuesOnly => "Issues only",
-        }
-    }
-}
-
-struct PeerState {
-    name: String,
-    _cfg: HostConfig,
-    result: Result<HostSnapshot, String>,
+pub(crate) struct PeerState {
+    pub(crate) name: String,
+    pub(crate) _cfg: HostConfig,
+    pub(crate) result: Result<HostSnapshot, String>,
 }
 
 struct Gathered {
@@ -232,38 +227,39 @@ fn gather_all(repo_dir: &PathBuf) -> Result<Gathered, String> {
 }
 
 pub struct SkilldeckView {
-    pub repo_dir: PathBuf,
-    pub manifest: Option<Manifest>,
-    pub manifest_raw: Option<String>,
-    pub local: Option<HostSnapshot>,
-    peers: Vec<PeerState>,
+    pub(crate) repo_dir: PathBuf,
+    pub(crate) manifest: Option<Manifest>,
+    pub(crate) manifest_raw: Option<String>,
+    pub(crate) local: Option<HostSnapshot>,
+    pub(crate) peers: Vec<PeerState>,
     error: Option<String>,
     refreshing: bool,
-    syncing: bool,
-    pub flash: Option<(bool, String)>,
-    view_mode: ViewMode,
-    source_filter: SourceFilter,
-    tier_filter: TierFilter,
-    search: String,
-    search_active: bool,
-    selected_skill: Option<String>,
-    pub config_focus_host: Option<String>,
-    pub show_raw_toml: bool,
-    pub add_repo_form: Option<AddRepoForm>,
-    pub add_ext_form: Option<AddExternalForm>,
-    pub focused_field: Option<FormField>,
-    pub confirm_delete: Option<String>,
+    pub(crate) syncing: bool,
+    pub(crate) flash: Option<(bool, String)>,
+    pub(crate) nav_page: NavPage,
+    pub(crate) skills_pivot: SkillsPivot,
+    pub(crate) config_section: ConfigSection,
+    pub(crate) source_filter: SourceFilter,
+    pub(crate) issues_only: bool,
+    pub(crate) search: String,
+    pub(crate) search_active: bool,
+    pub(crate) selected_skill: Option<String>,
+    pub(crate) config_focus_host: Option<String>,
+    pub(crate) add_repo_form: Option<AddRepoForm>,
+    pub(crate) add_ext_form: Option<AddExternalForm>,
+    pub(crate) focused_field: Option<FormField>,
+    pub(crate) confirm_delete: Option<String>,
     root_focus: FocusHandle,
-    pub mono: SharedString,
+    pub(crate) mono: SharedString,
 }
 
 impl SkilldeckView {
     fn new(repo_dir: PathBuf, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let fonts = cx.text_system().all_font_names();
         let mono = [
-            "Menlo",
+            "JetBrains Mono",
             "SF Mono",
-            "JetBrainsMono Nerd Font",
+            "Menlo",
             "DejaVu Sans Mono",
             "Liberation Mono",
         ]
@@ -291,14 +287,15 @@ impl SkilldeckView {
             refreshing: false,
             syncing: false,
             flash: None,
-            view_mode: ViewMode::ByAgent,
+            nav_page: NavPage::Overview,
+            skills_pivot: SkillsPivot::ByAgent,
+            config_section: ConfigSection::Machines,
             source_filter: SourceFilter::All,
-            tier_filter: TierFilter::All,
+            issues_only: false,
             search: String::new(),
             search_active: false,
             selected_skill: None,
             config_focus_host: None,
-            show_raw_toml: true,
             add_repo_form: None,
             add_ext_form: None,
             focused_field: None,
@@ -308,7 +305,7 @@ impl SkilldeckView {
         }
     }
 
-    fn refresh(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.refreshing {
             return;
         }
@@ -316,7 +313,9 @@ impl SkilldeckView {
         cx.notify();
 
         let repo_dir = self.repo_dir.clone();
-        let fetch_peers = self.view_mode == ViewMode::ByHost || self.peers.is_empty();
+        let fetch_peers = (self.nav_page == NavPage::Skills
+            && self.skills_pivot == SkillsPivot::ByMachine)
+            || self.peers.is_empty();
 
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -355,12 +354,19 @@ impl SkilldeckView {
         .detach();
     }
 
-    pub fn trigger_sync(&mut self, pull: bool, cx: &mut Context<Self>) {
+    pub(crate) fn trigger_sync(&mut self, pull: bool, cx: &mut Context<Self>) {
         if self.syncing {
             return;
         }
         self.syncing = true;
-        self.flash = Some((true, if pull { "Pulling & syncing…" } else { "Syncing…" }.into()));
+        self.flash = Some((
+            true,
+            if pull {
+                "Pulling & syncing skills…".into()
+            } else {
+                "Applying manifest & syncing…".into()
+            },
+        ));
         cx.notify();
 
         let repo_dir = self.repo_dir.clone();
@@ -383,7 +389,7 @@ impl SkilldeckView {
                     Ok(rep) => {
                         let msg = if rep.warnings.is_empty() {
                             format!(
-                                "Synced {} ({} slots, {} changes)",
+                                "Synced {} ({} slots verified, {} changes)",
                                 rep.host,
                                 rep.linked_slots,
                                 rep.actions.len()
@@ -409,18 +415,12 @@ impl SkilldeckView {
         .detach();
     }
 
-    fn filtered_skills<'a>(&self, snap: &'a HostSnapshot) -> Vec<&'a SkillRecord> {
+    pub(crate) fn filtered_skills<'a>(&self, snap: &'a HostSnapshot) -> Vec<&'a SkillRecord> {
         let q = self.search.trim().to_lowercase();
         snap.skills
             .iter()
             .filter(|s| self.source_filter.matches(&s.source))
-            .filter(|s| match self.tier_filter {
-                TierFilter::All => true,
-                TierFilter::Common => s.tier.as_deref() == Some("common"),
-                TierFilter::Personal => s.tier.as_deref() == Some("personal"),
-                TierFilter::LocalOnly => s.tier.as_deref() == Some("local-only"),
-                TierFilter::IssuesOnly => s.has_issue(),
-            })
+            .filter(|s| !self.issues_only || s.has_issue())
             .filter(|s| {
                 if q.is_empty() {
                     return true;
@@ -439,16 +439,15 @@ impl SkilldeckView {
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
 
-        // Support Cmd+V / Ctrl+V paste into active form fields
         if (ev.keystroke.modifiers.platform || ev.keystroke.modifiers.control) && key == "v" {
             if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 let clean = clip.replace(['\r', '\n'], "");
-                if self.view_mode == ViewMode::Config {
+                if self.nav_page == NavPage::Configuration {
                     if let Some(buf) = self.active_form_field_mut() {
                         buf.push_str(&clean);
                         cx.notify();
                     }
-                } else {
+                } else if self.nav_page == NavPage::Skills {
                     self.search_active = true;
                     self.search.push_str(&clean);
                     cx.notify();
@@ -461,16 +460,13 @@ impl SkilldeckView {
             return;
         }
 
-        // Route typing to Config inline forms when open
-        if self.view_mode == ViewMode::Config && self.focused_field.is_some() {
+        if self.nav_page == NavPage::Configuration && self.focused_field.is_some() {
             match key {
                 "tab" => {
                     self.cycle_form_field();
                     cx.notify();
                 }
-                "enter" => {
-                    self.submit_active_form(cx);
-                }
+                "enter" => self.submit_active_form(cx),
                 "backspace" => {
                     if let Some(buf) = self.active_form_field_mut() {
                         buf.pop();
@@ -491,7 +487,7 @@ impl SkilldeckView {
             return;
         }
 
-        if self.view_mode == ViewMode::Config {
+        if self.nav_page != NavPage::Skills {
             return;
         }
 
@@ -516,83 +512,205 @@ impl SkilldeckView {
         }
     }
 
-    pub(crate) fn render_badge(
-        &self,
-        label: impl Into<SharedString>,
-        color: HslaColor,
-        p: Palette,
-    ) -> gpui::Div {
-        div()
-            .px(px(6.0))
-            .py(px(1.5))
-            .rounded(px(4.0))
-            .bg(alpha(color.0, 0.16))
-            .border_1()
-            .border_color(alpha(color.0, 0.35))
-            .text_size(px(11.0))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if color.0 == p.muted { p.muted } else { color.0 })
-            .child(label.into())
-    }
+    fn render_sidebar(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let repo_display = paths::contract_tilde(&self.repo_dir);
+        let total = self.local.as_ref().map(|s| s.skills.len()).unwrap_or(0);
+        let issues = self.local.as_ref().map(|s| s.issues.len()).unwrap_or(0);
+        let host = self
+            .local
+            .as_ref()
+            .map(|s| s.host.clone())
+            .unwrap_or_else(|| "…".to_string());
 
-    fn render_status_pill(&self, status: &CellStatus, text_override: Option<String>, p: Palette) -> impl IntoElement + use<> {
-        let tone_col = p.tone(status.tone());
-        let label = text_override.unwrap_or_else(|| status.label().to_string());
-        if matches!(status, CellStatus::Absent | CellStatus::NotInTier) {
-            return div()
+        let nav_item = |id: &'static str,
+                        label: &'static str,
+                        page: NavPage,
+                        active: bool,
+                        cx: &mut Context<Self>| {
+            div()
+                .id(id)
+                .px(px(10.0))
+                .py(px(7.0))
+                .rounded(px(6.0))
+                .cursor_pointer()
+                .bg(if active {
+                    alpha(p.accent, 0.16)
+                } else {
+                    alpha(p.sidebar, 0.0)
+                })
+                .hover(|s| {
+                    s.bg(if active {
+                        alpha(p.accent, 0.2)
+                    } else {
+                        p.surface_hover
+                    })
+                })
                 .flex()
                 .items_center()
-                .justify_center()
-                .text_size(px(12.0))
-                .text_color(alpha(p.muted, 0.55))
-                .child(label);
-        }
-        div()
-            .flex()
-            .items_center()
-            .gap(px(5.0))
-            .px(px(7.0))
-            .py(px(2.5))
-            .rounded(px(5.0))
-            .bg(alpha(tone_col, 0.14))
-            .border_1()
-            .border_color(alpha(tone_col, 0.32))
-            .child(div().w(px(6.0)).h(px(6.0)).rounded_full().bg(tone_col))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(tone_col)
-                    .child(label),
-            )
-    }
-
-    fn render_inspector(&self, skill: &SkillRecord, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let source_col = p.source_color(&skill.source);
-        let canon = skill.canonical_path.clone();
-        let skill_md_path = canon.as_deref().map(|c| {
-            let expanded = paths::expand_tilde(c);
-            expanded.join("SKILL.md")
-        });
+                .justify_between()
+                .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                    v.nav_page = page;
+                    v.confirm_delete = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(if active { p.accent } else { p.text })
+                        .child(label),
+                )
+        };
 
         div()
-            .w(px(380.0))
+            .w(px(SIDEBAR_W))
+            .flex_shrink_0()
             .h_full()
+            .bg(p.sidebar)
+            .border_r_1()
+            .border_color(p.border)
             .flex()
             .flex_col()
-            .bg(p.surface)
-            .border_l_1()
-            .border_color(p.border)
+            .justify_between()
+            // Top: Brand + Navigation sections
             .child(
-                // Inspector header
                 div()
-                    .px(px(14.0))
-                    .py(px(12.0))
-                    .border_b_1()
+                    .p(px(14.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.0))
+                    // App identity
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .pt(px(2.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .w(px(22.0))
+                                            .h(px(22.0))
+                                            .rounded(px(6.0))
+                                            .bg(alpha(p.accent, 0.2))
+                                            .border_1()
+                                            .border_color(alpha(p.accent, 0.45))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(p.accent)
+                                            .child("S"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(14.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("skilldeck"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(p.canvas)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .font_family(self.mono.clone())
+                                    .text_size(px(10.0))
+                                    .text_color(p.muted)
+                                    .child(host),
+                            ),
+                    )
+                    // WORKSPACE section
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .pb(px(4.0))
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.subtle)
+                                    .child("WORKSPACE"),
+                            )
+                            .child(nav_item(
+                                "nav-overview",
+                                "Overview",
+                                NavPage::Overview,
+                                self.nav_page == NavPage::Overview,
+                                cx,
+                            ))
+                            .child(nav_item(
+                                "nav-skills",
+                                "Skills",
+                                NavPage::Skills,
+                                self.nav_page == NavPage::Skills,
+                                cx,
+                            )),
+                    )
+                    // SETTINGS section (clearly distinct from Workspace!)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .pb(px(4.0))
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.subtle)
+                                    .child("SETTINGS"),
+                            )
+                            .child(nav_item(
+                                "nav-config",
+                                "Configuration",
+                                NavPage::Configuration,
+                                self.nav_page == NavPage::Configuration,
+                                cx,
+                            ))
+                            .child(nav_item(
+                                "nav-raw",
+                                "Raw skills.toml",
+                                NavPage::RawToml,
+                                self.nav_page == NavPage::RawToml,
+                                cx,
+                            )),
+                    ),
+            )
+            // Bottom footer: repo status + primary Sync Now button
+            .child(
+                div()
+                    .p(px(14.0))
+                    .border_t_1()
                     .border_color(p.border)
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .font_family(self.mono.clone())
+                            .text_size(px(11.0))
+                            .text_color(p.muted)
+                            .child(repo_display),
+                    )
                     .child(
                         div()
                             .flex()
@@ -600,275 +718,69 @@ impl SkilldeckView {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
-                                    .child(skill.name.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .child(div().w(px(7.0)).h(px(7.0)).rounded_full().bg(
+                                        if issues == 0 { p.good } else { p.warn },
+                                    ))
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .child(format!("{total} skills · {issues} issues")),
+                                    ),
                             )
                             .child(
                                 div()
-                                    .id("close-inspector")
-                                    .px(px(7.0))
-                                    .py(px(2.0))
-                                    .rounded(px(4.0))
+                                    .id("sb-refresh")
                                     .cursor_pointer()
-                                    .hover(|s| s.bg(p.surface2))
-                                    .text_size(px(12.0))
-                                    .text_color(p.muted)
+                                    .text_size(px(11.0))
+                                    .text_color(p.subtle)
+                                    .hover(|s| s.text_color(p.text))
                                     .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                        v.selected_skill = None;
-                                        cx.notify();
+                                        v.refresh(cx);
                                     }))
-                                    .child("✕"),
+                                    .child(if self.refreshing { "…" } else { "↻" }),
                             ),
                     )
                     .child(
                         div()
+                            .id("sb-sync-now")
+                            .w_full()
+                            .py(px(7.0))
+                            .rounded(px(6.0))
+                            .bg(p.accent_solid)
+                            .cursor_pointer()
+                            .hover(|s| s.bg(p.accent))
                             .flex()
-                            .flex_wrap()
-                            .gap(px(6.0))
-                            .child(self.render_badge(skill.source.label(), HslaColor(source_col), p))
-                            .when_some(skill.tier.clone(), |el, t| {
-                                el.child(self.render_badge(t, HslaColor(p.muted), p))
-                            })
-                            .when_some(skill.resolved_via.clone(), |el, via| {
-                                el.child(self.render_badge(via, HslaColor(p.teal), p))
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.accent_text)
+                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                                v.trigger_sync(true, cx);
+                            }))
+                            .child(if self.syncing {
+                                "Syncing…"
+                            } else {
+                                "Sync Now"
                             }),
                     ),
             )
-            .child(
-                // Scrollable body
-                div()
-                    .id("inspector-scroll")
-                    .flex_1()
-                    .overflow_y_scroll()
-                    .p(px(14.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.0))
-                    // Description
-                    .when(!skill.description.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(p.text)
-                                .child(skill.description.clone()),
-                        )
-                    })
-                    // Origin & path
-                    .child(
-                        div()
-                            .p(px(10.0))
-                            .rounded(px(6.0))
-                            .bg(p.surface2)
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .when_some(skill.origin.clone(), |el, o| {
-                                el.child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .text_color(p.muted)
-                                        .child(format!("Origin: {o}")),
-                                )
-                            })
-                            .when_some(skill.canonical_path.clone(), |el, cp| {
-                                el.child(
-                                    div()
-                                        .font_family(self.mono.clone())
-                                        .text_size(px(11.0))
-                                        .text_color(p.text)
-                                        .child(cp),
-                                )
-                            }),
-                    )
-                    // Quick action buttons
-                    .when_some(skill_md_path, |el, md_p| {
-                        let reveal_p = md_p.clone();
-                        el.child(
-                            div()
-                                .flex()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .id("open-skill-md")
-                                        .px(px(10.0))
-                                        .py(px(5.0))
-                                        .rounded(px(5.0))
-                                        .bg(alpha(p.accent, 0.16))
-                                        .border_1()
-                                        .border_color(alpha(p.accent, 0.35))
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(alpha(p.accent, 0.25)))
-                                        .text_size(px(12.0))
-                                        .text_color(p.accent)
-                                        .on_click(move |_: &ClickEvent, _, _| {
-                                            #[cfg(target_os = "macos")]
-                                            let _ = Command::new("open").arg(&md_p).spawn();
-                                            #[cfg(not(target_os = "macos"))]
-                                            let _ = Command::new("xdg-open").arg(&md_p).spawn();
-                                        })
-                                        .child("Open SKILL.md"),
-                                )
-                                .child(
-                                    div()
-                                        .id("reveal-skill-dir")
-                                        .px(px(10.0))
-                                        .py(px(5.0))
-                                        .rounded(px(5.0))
-                                        .bg(p.surface2)
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .cursor_pointer()
-                                        .hover(|s| s.bg(alpha(p.muted, 0.2)))
-                                        .text_size(px(12.0))
-                                        .text_color(p.text)
-                                        .on_click(move |_: &ClickEvent, _, _| {
-                                            if let Some(dir) = reveal_p.parent() {
-                                                #[cfg(target_os = "macos")]
-                                                let _ = Command::new("open").arg(dir).spawn();
-                                                #[cfg(not(target_os = "macos"))]
-                                                let _ = Command::new("xdg-open").arg(dir).spawn();
-                                            }
-                                        })
-                                        .child("Open Folder"),
-                                ),
-                        )
-                    })
-                    // Agent status list
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.muted)
-                                    .child("AGENTS ON THIS HOST"),
-                            )
-                            .children(skill.cells.iter().map(|(agent, cell)| {
-                                div()
-                                    .p(px(8.0))
-                                    .rounded(px(5.0))
-                                    .bg(p.surface2)
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(3.0))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .justify_between()
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.text)
-                                                    .child(agent.clone()),
-                                            )
-                                            .child(self.render_status_pill(&cell.status, None, p)),
-                                    )
-                                    .when_some(cell.target.clone(), |el, tgt| {
-                                        el.child(
-                                            div()
-                                                .font_family(self.mono.clone())
-                                                .text_size(px(10.5))
-                                                .text_color(p.muted)
-                                                .child(format!("→ {tgt}")),
-                                        )
-                                    })
-                                    .when_some(cell.detail.clone(), |el, det| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(11.0))
-                                                .text_color(p.tone(cell.status.tone()))
-                                                .child(det),
-                                        )
-                                    })
-                            })),
-                    )
-                    // SKILL.md preview
-                    .when(!skill.preview.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.0))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.muted)
-                                        .child("SKILL.MD PREVIEW"),
-                                )
-                                .child(
-                                    div()
-                                        .p(px(10.0))
-                                        .rounded(px(6.0))
-                                        .bg(p.bg)
-                                        .border_1()
-                                        .border_color(p.border)
-                                        .font_family(self.mono.clone())
-                                        .text_size(px(11.0))
-                                        .text_color(p.text)
-                                        .child(skill.preview.clone()),
-                                ),
-                        )
-                    }),
-            )
     }
 }
-
-#[derive(Clone, Copy)]
-pub(crate) struct HslaColor(pub(crate) gpui::Hsla);
 
 impl Render for SkilldeckView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = Palette::for_appearance(window.appearance());
 
-        let total_skills = self.local.as_ref().map(|s| s.skills.len()).unwrap_or(0);
-        let issue_count = self.local.as_ref().map(|s| s.issues.len()).unwrap_or(0);
-        let host_label = self
-            .local
-            .as_ref()
-            .map(|s| s.host.clone())
-            .unwrap_or_else(|| "loading…".to_string());
-
-        // Count by source for filter chips
-        let mut src_counts: BTreeMap<SourceKind, usize> = BTreeMap::new();
-        if let Some(snap) = &self.local {
-            for s in &snap.skills {
-                *src_counts.entry(s.source.clone()).or_insert(0) += 1;
-            }
-        }
-
-        let filtered_names: Vec<String> = self
-            .local
-            .as_ref()
-            .map(|snap| {
-                self.filtered_skills(snap)
-                    .into_iter()
-                    .map(|s| s.name.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let selected_record = self.selected_skill.as_deref().and_then(|name| {
-            self.local
-                .as_ref()
-                .and_then(|s| s.skills.iter().find(|r| r.name == name))
-                .cloned()
-        });
-
-        let view_mode = self.view_mode;
-
         div()
             .id("skilldeck-root")
             .track_focus(&self.root_focus)
             .on_action(cx.listener(|v, _: &Refresh, _, cx| v.refresh(cx)))
-            .on_action(cx.listener(|v, _: &CloseInspector, _, cx| {
+            .on_action(cx.listener(|v, _: &CloseOverlay, _, cx| {
                 if v.add_repo_form.is_some() || v.add_ext_form.is_some() {
                     v.add_repo_form = None;
                     v.add_ext_form = None;
@@ -884,764 +796,75 @@ impl Render for SkilldeckView {
                 cx.notify();
             }))
             .on_action(cx.listener(|v, _: &FocusSearch, _, cx| {
+                v.nav_page = NavPage::Skills;
                 v.search_active = true;
                 cx.notify();
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .size_full()
             .flex()
-            .flex_col()
-            .bg(p.bg)
+            .flex_row()
+            .bg(p.canvas)
             .text_color(p.text)
-            // Top bar
+            // Fixed Left Navigation Sidebar
+            .child(self.render_sidebar(p, cx))
+            // Main Workspace Column
             .child(
                 div()
-                    .px(px(16.0))
-                    .py(px(11.0))
-                    .bg(p.surface)
-                    .border_b_1()
-                    .border_color(p.border)
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h_full()
                     .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(10.0))
-                            .child(
-                                div()
-                                    .text_size(px(15.0))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child("skilldeck"),
-                            )
-                            .child(self.render_badge(host_label, HslaColor(p.accent), p))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(p.muted)
-                                    .child(format!(
-                                        "{} shown / {} total",
-                                        filtered_names.len(),
-                                        total_skills
-                                    )),
-                            )
-                            .child(self.render_badge(
-                                if issue_count == 0 {
-                                    "0 issues".to_string()
-                                } else {
-                                    format!("{issue_count} issues")
-                                },
-                                HslaColor(if issue_count == 0 { p.good } else { p.warn }),
-                                p,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            // Mode switcher
-                            .child(
-                                div()
-                                    .flex()
-                                    .p(px(2.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.surface2)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .child(
-                                        div()
-                                            .id("mode-agent")
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .bg(if view_mode == ViewMode::ByAgent {
-                                                alpha(p.accent, 0.22)
-                                            } else {
-                                                alpha(p.bg, 0.0)
-                                            })
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if view_mode == ViewMode::ByAgent {
-                                                p.accent
-                                            } else {
-                                                p.muted
-                                            })
-                                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                                v.view_mode = ViewMode::ByAgent;
-                                                cx.notify();
-                                            }))
-                                            .child("By Agent"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("mode-host")
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .bg(if view_mode == ViewMode::ByHost {
-                                                alpha(p.accent, 0.22)
-                                            } else {
-                                                alpha(p.bg, 0.0)
-                                            })
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if view_mode == ViewMode::ByHost {
-                                                p.accent
-                                            } else {
-                                                p.muted
-                                            })
-                                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                                v.view_mode = ViewMode::ByHost;
-                                                v.refresh(cx);
-                                            }))
-                                            .child("By Host"),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("mode-config")
-                                            .px(px(10.0))
-                                            .py(px(4.0))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .bg(if view_mode == ViewMode::Config {
-                                                alpha(p.accent, 0.22)
-                                            } else {
-                                                alpha(p.bg, 0.0)
-                                            })
-                                            .text_size(px(12.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(if view_mode == ViewMode::Config {
-                                                p.accent
-                                            } else {
-                                                p.muted
-                                            })
-                                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                                v.view_mode = ViewMode::Config;
-                                                v.selected_skill = None;
-                                                cx.notify();
-                                            }))
-                                            .child("Config"),
-                                    ),
-                            )
-                            // Sync button
-                            .child(
-                                div()
-                                    .id("btn-sync")
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(6.0))
-                                    .bg(alpha(p.good, 0.16))
-                                    .border_1()
-                                    .border_color(alpha(p.good, 0.35))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(alpha(p.good, 0.26)))
-                                    .text_size(px(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.good)
-                                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                        v.trigger_sync(true, cx);
-                                    }))
-                                    .child(if self.syncing { "Syncing…" } else { "Pull & Sync" }),
-                            )
-                            // Refresh button
-                            .child(
-                                div()
-                                    .id("btn-refresh")
-                                    .px(px(10.0))
-                                    .py(px(5.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.surface2)
-                                    .border_1()
-                                    .border_color(p.border)
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(alpha(p.muted, 0.2)))
-                                    .text_size(px(12.0))
-                                    .text_color(p.text)
-                                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                        v.refresh(cx);
-                                    }))
-                                    .child(if self.refreshing { "Refreshing…" } else { "Refresh" }),
-                            ),
-                    ),
-            )
-            // Filter bar (only in ByAgent / ByHost views)
-            .when(view_mode != ViewMode::Config, |el| el.child(
-                div()
-                    .px(px(16.0))
-                    .py(px(8.0))
-                    .bg(p.surface)
-                    .border_b_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.0))
-                    // Search box
-                    .child(
-                        div()
-                            .id("search-box")
-                            .w(px(210.0))
-                            .px(px(9.0))
-                            .py(px(4.0))
-                            .rounded(px(5.0))
-                            .bg(p.bg)
-                            .border_1()
-                            .border_color(if self.search_active { p.accent } else { p.border })
-                            .cursor_text()
-                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                v.search_active = true;
-                                cx.notify();
-                            }))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(if self.search.is_empty() { p.muted } else { p.text })
-                                    .child(if self.search.is_empty() {
-                                        "Filter skills… (type)".to_string()
-                                    } else {
-                                        self.search.clone()
-                                    }),
-                            )
-                            .when(!self.search.is_empty(), |el| {
-                                el.child(
+                    .flex_col()
+                    // Optional Flash Banner
+                    .when_some(self.flash.clone(), |el, (ok, msg)| {
+                        let col = if ok { p.good } else { p.bad };
+                        el.child(
+                            div()
+                                .px(px(24.0))
+                                .py(px(8.0))
+                                .bg(alpha(col, 0.12))
+                                .border_b_1()
+                                .border_color(alpha(col, 0.3))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(div().text_size(px(12.0)).text_color(col).child(msg))
+                                .child(
                                     div()
-                                        .id("clear-search")
+                                        .id("dismiss-flash")
                                         .cursor_pointer()
                                         .text_size(px(11.0))
                                         .text_color(p.muted)
                                         .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                            v.search.clear();
-                                            v.search_active = false;
+                                            v.flash = None;
                                             cx.notify();
                                         }))
-                                        .child("✕"),
-                                )
-                            }),
-                    )
-                    // Source filter pills
-                    .children(
-                        [
-                            (SourceFilter::All, total_skills),
-                            (
-                                SourceFilter::InRepo,
-                                *src_counts.get(&SourceKind::InRepo).unwrap_or(&0),
-                            ),
-                            (
-                                SourceFilter::RepoManifest,
-                                *src_counts.get(&SourceKind::RepoManifest).unwrap_or(&0),
-                            ),
-                            (
-                                SourceFilter::External,
-                                *src_counts.get(&SourceKind::External).unwrap_or(&0),
-                            ),
-                            (
-                                SourceFilter::LinkedRepo,
-                                *src_counts.get(&SourceKind::LinkedRepo).unwrap_or(&0),
-                            ),
-                            (
-                                SourceFilter::Local,
-                                *src_counts.get(&SourceKind::Local).unwrap_or(&0),
-                            ),
-                        ]
-                        .into_iter()
-                        .map(|(sf, count)| {
-                            let active = self.source_filter == sf;
-                            div()
-                                .id(SharedString::from(format!("sf-{}", sf.label())))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
-                                .cursor_pointer()
-                                .bg(if active { alpha(p.accent, 0.2) } else { p.surface2 })
-                                .border_1()
-                                .border_color(if active { alpha(p.accent, 0.45) } else { p.border })
-                                .text_size(px(11.5))
-                                .text_color(if active { p.accent } else { p.muted })
-                                .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                    v.source_filter = sf;
-                                    cx.notify();
-                                }))
-                                .child(format!("{} ({count})", sf.label()))
-                        }),
-                    )
-                    .child(div().w(px(1.0)).h(px(16.0)).bg(p.border))
-                    // Tier filter pills
-                    .children(
-                        [
-                            TierFilter::All,
-                            TierFilter::Common,
-                            TierFilter::Personal,
-                            TierFilter::LocalOnly,
-                            TierFilter::IssuesOnly,
-                        ]
-                        .into_iter()
-                        .map(|tf| {
-                            let active = self.tier_filter == tf;
-                            let col = if tf == TierFilter::IssuesOnly { p.warn } else { p.teal };
-                            div()
-                                .id(SharedString::from(format!("tf-{}", tf.label())))
-                                .px(px(8.0))
-                                .py(px(3.0))
-                                .rounded(px(5.0))
-                                .cursor_pointer()
-                                .bg(if active { alpha(col, 0.2) } else { p.surface2 })
-                                .border_1()
-                                .border_color(if active { alpha(col, 0.45) } else { p.border })
-                                .text_size(px(11.5))
-                                .text_color(if active { col } else { p.muted })
-                                .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                    v.tier_filter = tf;
-                                    cx.notify();
-                                }))
-                                .child(tf.label())
-                        }),
-                    ),
-            ))
-            // Flash banner
-            .when_some(self.flash.clone(), |el, (ok, msg)| {
-                let col = if ok { p.good } else { p.bad };
-                el.child(
-                    div()
-                        .px(px(16.0))
-                        .py(px(6.0))
-                        .bg(alpha(col, 0.14))
-                        .border_b_1()
-                        .border_color(alpha(col, 0.3))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_size(px(12.0)).text_color(col).child(msg))
-                        .child(
-                            div()
-                                .id("dismiss-flash")
-                                .cursor_pointer()
-                                .text_size(px(11.0))
-                                .text_color(p.muted)
-                                .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                    v.flash = None;
-                                    cx.notify();
-                                }))
-                                .child("dismiss"),
-                        ),
-                )
-            })
-            // Error banner
-            .when_some(self.error.clone(), |el, err| {
-                el.child(
-                    div()
-                        .px(px(16.0))
-                        .py(px(8.0))
-                        .bg(alpha(p.bad, 0.14))
-                        .border_b_1()
-                        .border_color(alpha(p.bad, 0.35))
-                        .text_size(px(12.0))
-                        .text_color(p.bad)
-                        .child(format!("Error loading skills.toml: {err}")),
-                )
-            })
-            // Main area: Config view OR Matrix + optional Inspector
-            .child(if view_mode == ViewMode::Config {
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .child(self.render_config_view(p, cx))
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .flex()
-                    .flex_row()
-                    .child(self.render_matrix(p, cx))
-                    .when_some(selected_record, |el, rec| {
-                        el.child(self.render_inspector(&rec, p, cx))
+                                        .child("Dismiss"),
+                                ),
+                        )
                     })
-                    .into_any_element()
-            })
+                    // Optional Error Banner
+                    .when_some(self.error.clone(), |el, err| {
+                        el.child(
+                            div()
+                                .px(px(24.0))
+                                .py(px(8.0))
+                                .bg(alpha(p.bad, 0.12))
+                                .border_b_1()
+                                .border_color(alpha(p.bad, 0.35))
+                                .text_size(px(12.0))
+                                .text_color(p.bad)
+                                .child(format!("Error loading skills.toml: {err}")),
+                        )
+                    })
+                    // Active Page
+                    .child(match self.nav_page {
+                        NavPage::Overview => self.render_overview_page(p, cx).into_any_element(),
+                        NavPage::Skills => self.render_skills_page(p, cx).into_any_element(),
+                        NavPage::Configuration => self.render_config_page(p, cx).into_any_element(),
+                        NavPage::RawToml => self.render_raw_toml_page(p, cx).into_any_element(),
+                    }),
+            )
     }
-}
-
-impl SkilldeckView {
-    fn render_matrix(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(snap) = &self.local else {
-            return div()
-                .flex_1()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(p.muted)
-                .child("Scanning skills…")
-                .into_any_element();
-        };
-
-        let skills = self.filtered_skills(snap);
-
-        match self.view_mode {
-            ViewMode::ByAgent => {
-                let agent_cols = snap.agent_columns.clone();
-                let consumer_cols = snap.consumer_columns.clone();
-
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    // Sticky column header
-                    .child(
-                        div()
-                            .px(px(14.0))
-                            .py(px(8.0))
-                            .bg(p.surface2)
-                            .border_b_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(SKILL_COL_W))
-                                    .flex_shrink_0()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.muted)
-                                    .child("SKILL / SOURCE / TIER"),
-                            )
-                            .children(agent_cols.iter().map(|col| {
-                                div()
-                                    .w(px(AGENT_COL_W))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .justify_center()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text)
-                                    .child(col.to_uppercase())
-                            }))
-                            .children(consumer_cols.iter().map(|col| {
-                                div()
-                                    .w(px(AGENT_COL_W))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .justify_center()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.teal)
-                                    .child(col.to_uppercase())
-                            })),
-                    )
-                    // Rows
-                    .child(
-                        div()
-                            .id("agent-matrix-scroll")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .children(skills.into_iter().map(|skill| {
-                                let is_selected = self.selected_skill.as_deref() == Some(&skill.name);
-                                let sname = skill.name.clone();
-                                let src_col = p.source_color(&skill.source);
-                                div()
-                                    .id(SharedString::from(format!("row-{}", skill.name)))
-                                    .px(px(14.0))
-                                    .py(px(7.0))
-                                    .border_b_1()
-                                    .border_color(alpha(p.border, 0.55))
-                                    .bg(if is_selected {
-                                        alpha(p.selected, 0.14)
-                                    } else {
-                                        p.bg
-                                    })
-                                    .hover(|s| {
-                                        s.bg(if is_selected {
-                                            alpha(p.selected, 0.18)
-                                        } else {
-                                            p.surface
-                                        })
-                                    })
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                        v.selected_skill = Some(sname.clone());
-                                        cx.notify();
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .w(px(SKILL_COL_W))
-                                            .flex_shrink_0()
-                                            .pr(px(10.0))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(3.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.text)
-                                                    .child(skill.name.clone()),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex()
-                                                    .items_center()
-                                                    .gap(px(5.0))
-                                                    .child(self.render_badge(
-                                                        skill.source.label(),
-                                                        HslaColor(src_col),
-                                                        p,
-                                                    ))
-                                                    .when_some(skill.tier.clone(), |el, t| {
-                                                        el.child(self.render_badge(
-                                                            t,
-                                                            HslaColor(p.muted),
-                                                            p,
-                                                        ))
-                                                    }),
-                                            ),
-                                    )
-                                    .children(agent_cols.iter().map(|col| {
-                                        let cell = skill.cells.get(col);
-                                        div()
-                                            .w(px(AGENT_COL_W))
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .justify_center()
-                                            .child(match cell {
-                                                Some(c) => self.render_status_pill(&c.status, None, p),
-                                                None => self.render_status_pill(&CellStatus::Absent, None, p),
-                                            })
-                                    }))
-                                    .children(consumer_cols.iter().map(|col| {
-                                        let cell = skill.consumers.get(col);
-                                        div()
-                                            .w(px(AGENT_COL_W))
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .justify_center()
-                                            .child(match cell {
-                                                Some(c) => self.render_status_pill(&c.status, None, p),
-                                                None => self.render_status_pill(&CellStatus::Absent, None, p),
-                                            })
-                                    }))
-                            })),
-                    )
-                    .into_any_element()
-            }
-            ViewMode::Config => div().into_any_element(),
-            ViewMode::ByHost => {
-                // Build host columns: local + peers (plus each host's consumers)
-                let mut host_names: Vec<(String, Option<&HostSnapshot>, Option<&str>)> =
-                    vec![(snap.host.clone(), Some(snap), None)];
-                for peer in &self.peers {
-                    match &peer.result {
-                        Ok(ps) => host_names.push((peer.name.clone(), Some(ps), None)),
-                        Err(e) => host_names.push((peer.name.clone(), None, Some(e.as_str()))),
-                    }
-                }
-
-                // Union of filtered skill names
-                let mut all_rows: BTreeSet<String> = skills.iter().map(|s| s.name.clone()).collect();
-                if self.source_filter == SourceFilter::All
-                    && self.tier_filter == TierFilter::All
-                    && self.search.trim().is_empty()
-                {
-                    for (_, hs, _) in &host_names {
-                        if let Some(h) = hs {
-                            for sk in &h.skills {
-                                all_rows.insert(sk.name.clone());
-                            }
-                        }
-                    }
-                }
-
-                div()
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .px(px(14.0))
-                            .py(px(8.0))
-                            .bg(p.surface2)
-                            .border_b_1()
-                            .border_color(p.border)
-                            .flex()
-                            .items_center()
-                            .child(
-                                div()
-                                    .w(px(SKILL_COL_W))
-                                    .flex_shrink_0()
-                                    .text_size(px(11.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.muted)
-                                    .child("SKILL"),
-                            )
-                            .children(host_names.iter().map(|(hname, hs, err)| {
-                                div()
-                                    .w(px(HOST_COL_W))
-                                    .flex_shrink_0()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_size(px(11.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if err.is_some() { p.warn } else { p.text })
-                                            .child(hname.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(10.0))
-                                            .text_color(p.muted)
-                                            .child(if let Some(h) = hs {
-                                                format!("{} skills", h.skills.len())
-                                            } else {
-                                                "unreachable / no bin".to_string()
-                                            }),
-                                    )
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("host-matrix-scroll")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .children(all_rows.into_iter().map(|sname| {
-                                let local_rec = snap.skills.iter().find(|r| r.name == sname);
-                                let is_selected = self.selected_skill.as_deref() == Some(&sname);
-                                let click_name = sname.clone();
-                                div()
-                                    .id(SharedString::from(format!("hrow-{sname}")))
-                                    .px(px(14.0))
-                                    .py(px(7.0))
-                                    .border_b_1()
-                                    .border_color(alpha(p.border, 0.55))
-                                    .bg(if is_selected { alpha(p.selected, 0.14) } else { p.bg })
-                                    .hover(|s| s.bg(p.surface))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                        v.selected_skill = Some(click_name.clone());
-                                        cx.notify();
-                                    }))
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .w(px(SKILL_COL_W))
-                                            .flex_shrink_0()
-                                            .pr(px(10.0))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::MEDIUM)
-                                                    .text_color(p.text)
-                                                    .child(sname.clone()),
-                                            )
-                                            .when_some(local_rec, |el, r| {
-                                                let col = p.source_color(&r.source);
-                                                el.child(self.render_badge(
-                                                    r.source.label(),
-                                                    HslaColor(col),
-                                                    p,
-                                                ))
-                                            }),
-                                    )
-                                    .children(host_names.iter().map(|(_hname, hs, _err)| {
-                                        div()
-                                            .w(px(HOST_COL_W))
-                                            .flex_shrink_0()
-                                            .flex()
-                                            .justify_center()
-                                            .child(match hs {
-                                                None => self.render_status_pill(
-                                                    &CellStatus::NotInTier,
-                                                    Some("offline".into()),
-                                                    p,
-                                                ),
-                                                Some(h) => {
-                                                    if let Some(rec) =
-                                                        h.skills.iter().find(|r| r.name == sname)
-                                                    {
-                                                        let (st, lbl) = summarize_host_skill(rec);
-                                                        self.render_status_pill(&st, Some(lbl), p)
-                                                    } else {
-                                                        self.render_status_pill(
-                                                            &CellStatus::Absent,
-                                                            None,
-                                                            p,
-                                                        )
-                                                    }
-                                                }
-                                            })
-                                    }))
-                            })),
-                    )
-                    .into_any_element()
-            }
-        }
-    }
-}
-
-fn summarize_host_skill(rec: &SkillRecord) -> (CellStatus, String) {
-    let total_agents = rec.cells.len();
-    let present_agents = rec.cells.values().filter(|c| c.status.is_present()).count();
-    let any_broken = rec
-        .cells
-        .values()
-        .chain(rec.consumers.values())
-        .any(|c| c.status == CellStatus::Broken);
-    let any_issue = rec.has_issue();
-
-    if any_broken {
-        return (CellStatus::Broken, "broken".to_string());
-    }
-    if any_issue {
-        return (
-            CellStatus::Missing,
-            format!("{present_agents}/{total_agents} warn"),
-        );
-    }
-    if total_agents > 0 && present_agents > 0 {
-        let mut label = format!("{present_agents}/{total_agents}");
-        let active_consumers: Vec<&str> = rec
-            .consumers
-            .iter()
-            .filter(|(_, c)| c.status.is_present())
-            .map(|(n, _)| n.as_str())
-            .collect();
-        if !active_consumers.is_empty() {
-            label.push_str(&format!(" +{}", active_consumers.join(",")));
-        }
-        return (CellStatus::Linked, label);
-    }
-    let active_consumers: Vec<&str> = rec
-        .consumers
-        .iter()
-        .filter(|(_, c)| c.status.is_present())
-        .map(|(n, _)| n.as_str())
-        .collect();
-    if !active_consumers.is_empty() {
-        return (CellStatus::Linked, active_consumers.join(", "));
-    }
-    if rec.cells.values().all(|c| c.status == CellStatus::NotInTier)
-        && rec.consumers.values().all(|c| c.status == CellStatus::NotInTier)
-    {
-        return (CellStatus::NotInTier, "—".to_string());
-    }
-    (CellStatus::Absent, "·".to_string())
 }

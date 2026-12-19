@@ -1,30 +1,31 @@
 use gpui::{Hsla, WindowAppearance, rgb};
 use skilldeck_core::Tone;
-use skilldeck_core::scanner::SourceKind;
 
+/// Precision Dark & Light palettes aligned with the Google Stitch design spec.
 #[derive(Clone, Copy)]
 pub struct Palette {
-    pub bg: Hsla,
-    pub surface: Hsla,
-    pub surface2: Hsla,
+    pub canvas: Hsla,
+    pub sidebar: Hsla,
+    pub card: Hsla,
+    pub surface_hover: Hsla,
     pub border: Hsla,
     pub text: Hsla,
     pub muted: Hsla,
+    pub subtle: Hsla,
     pub accent: Hsla,
-    pub teal: Hsla,
+    pub accent_solid: Hsla,
+    pub accent_text: Hsla,
     pub good: Hsla,
-    pub busy: Hsla,
     pub warn: Hsla,
     pub bad: Hsla,
-    pub selected: Hsla,
 }
 
 fn c(hex: u32) -> Hsla {
     rgb(hex).into()
 }
 
-pub fn alpha(c: Hsla, a: f32) -> Hsla {
-    Hsla { a, ..c }
+pub fn alpha(color: Hsla, a: f32) -> Hsla {
+    Hsla { a, ..color }
 }
 
 impl Palette {
@@ -37,57 +38,49 @@ impl Palette {
 
     pub fn dark() -> Palette {
         Palette {
-            bg: c(0x14161b),
-            surface: c(0x1c1f26),
-            surface2: c(0x252932),
-            border: c(0x313641),
+            canvas: c(0x121418),
+            sidebar: c(0x171a20),
+            card: c(0x1c2028),
+            surface_hover: c(0x222730),
+            border: c(0x2a303c),
             text: c(0xe6e8ec),
-            muted: c(0x8b93a1),
-            accent: c(0x8b9cff),
-            teal: c(0x2dd4bf),
+            muted: c(0x8b949e),
+            subtle: c(0x636c76),
+            accent: c(0x7c8cff),
+            accent_solid: c(0x5e6ad2),
+            accent_text: c(0xf5f6fa),
             good: c(0x3fb950),
-            busy: c(0x58a6ff),
             warn: c(0xd29922),
             bad: c(0xf85149),
-            selected: c(0x8b9cff),
         }
     }
 
     pub fn light() -> Palette {
         Palette {
-            bg: c(0xf4f5f7),
-            surface: c(0xffffff),
-            surface2: c(0xeceef2),
-            border: c(0xd5d9e0),
-            text: c(0x1c2128),
-            muted: c(0x5f6b7a),
+            canvas: c(0xf5f6f8),
+            sidebar: c(0xedeff3),
+            card: c(0xffffff),
+            surface_hover: c(0xe6e9ef),
+            border: c(0xd5d9e2),
+            text: c(0x1b1f24),
+            muted: c(0x57606a),
+            subtle: c(0x8c959f),
             accent: c(0x4f5bd5),
-            teal: c(0x0f766e),
+            accent_solid: c(0x4f5bd5),
+            accent_text: c(0xffffff),
             good: c(0x1a7f37),
-            busy: c(0x0969da),
             warn: c(0x9a6700),
             bad: c(0xcf222e),
-            selected: c(0x4f5bd5),
         }
     }
 
     pub fn tone(&self, t: Tone) -> Hsla {
         match t {
             Tone::Good => self.good,
-            Tone::Busy => self.busy,
+            Tone::Busy => self.accent,
             Tone::Warn => self.warn,
             Tone::Bad => self.bad,
             Tone::Muted => self.muted,
-        }
-    }
-
-    pub fn source_color(&self, s: &SourceKind) -> Hsla {
-        match s {
-            SourceKind::InRepo => self.accent,
-            SourceKind::RepoManifest => self.teal,
-            SourceKind::External => self.busy,
-            SourceKind::LinkedRepo => self.good,
-            SourceKind::Local => self.muted,
         }
     }
 }

@@ -1,16 +1,16 @@
-//! Human-friendly Config tab: visual mental-model pipeline + interactive skills.toml editor.
+//! Screen 3: Configuration (Guided Manifest Editor) + Screen 4: Raw skills.toml viewer.
 
-use std::collections::BTreeMap;
 use std::process::Command;
 
 use gpui::{ClickEvent, Context, FontWeight, SharedString, div, prelude::*, px};
 
 use skilldeck_core::manifest::{ExternalPack, Manifest, RepoSkill};
 use skilldeck_core::ops;
-use skilldeck_core::scanner::{self, SourceKind};
+use skilldeck_core::paths;
+use skilldeck_core::scanner;
 
 use crate::theme::{Palette, alpha};
-use crate::{HslaColor, SkilldeckView};
+use crate::{ConfigSection, NavPage, SkilldeckView};
 
 pub const STANDARD_TIERS: [&str; 3] = ["common", "personal", "local-only"];
 
@@ -134,7 +134,64 @@ impl SkilldeckView {
         self.refresh(cx);
     }
 
-    pub fn render_config_view(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_switch(&self, on: bool, p: Palette) -> impl IntoElement + use<> {
+        div()
+            .w(px(34.0))
+            .h(px(19.0))
+            .p(px(2.0))
+            .rounded_full()
+            .bg(if on { p.accent_solid } else { p.surface_hover })
+            .border_1()
+            .border_color(if on { p.accent } else { p.border })
+            .flex()
+            .items_center()
+            .when(on, |el| el.justify_end())
+            .child(
+                div()
+                    .w(px(13.0))
+                    .h(px(13.0))
+                    .rounded_full()
+                    .bg(if on { p.accent_text } else { p.muted }),
+            )
+    }
+
+    fn helper_callout(&self, text: &str, p: Palette) -> impl IntoElement + use<> {
+        div()
+            .px(px(14.0))
+            .py(px(11.0))
+            .rounded(px(8.0))
+            .bg(p.sidebar)
+            .border_1()
+            .border_color(p.border)
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .w(px(18.0))
+                    .h(px(18.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.muted)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(10.5))
+                    .text_color(p.muted)
+                    .child("i"),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .text_size(px(12.5))
+                    .line_height(px(18.0))
+                    .text_color(p.muted)
+                    .child(text.to_string()),
+            )
+    }
+
+    /// Screen 3: Configuration — Guided Manifest Editor
+    pub(crate) fn render_config_page(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(manifest) = &self.manifest else {
             return div()
                 .flex_1()
@@ -146,431 +203,173 @@ impl SkilldeckView {
                 .into_any_element();
         };
 
+        let section = self.config_section;
         let current_host = self
             .local
             .as_ref()
             .map(|s| s.host.clone())
             .unwrap_or_else(|| "default".to_string());
-        let focus_host_name = self
-            .config_focus_host
-            .clone()
-            .filter(|h| manifest.hosts.contains_key(h))
-            .unwrap_or_else(|| current_host.clone());
-        let focus_host = manifest.hosts.get(&focus_host_name);
-
-        // Tier breakdown of in-repo skills for mental-model pipeline
-        let mut in_repo_by_tier: BTreeMap<String, usize> = BTreeMap::new();
-        if let Some(snap) = &self.local {
-            for s in &snap.skills {
-                if s.source == SourceKind::InRepo {
-                    let t = s.tier.clone().unwrap_or_else(|| "other".to_string());
-                    *in_repo_by_tier.entry(t).or_insert(0) += 1;
-                }
-            }
-        }
-        let in_repo_total: usize = in_repo_by_tier.values().sum();
-        let enabled_ext = manifest.external.iter().filter(|e| e.enabled).count();
-        let total_ext = manifest.external.len();
-
-        // Compute how many skills flow through the selected host
-        let flowing_in_repo: usize = focus_host
-            .map(|hc| {
-                in_repo_by_tier
-                    .iter()
-                    .filter(|(t, _)| hc.tier_enabled(t))
-                    .map(|(_, c)| *c)
-                    .sum()
-            })
-            .unwrap_or(0);
-        let flowing_repo_skills: usize = focus_host
-            .map(|hc| {
-                manifest
-                    .repo_skills
-                    .iter()
-                    .filter(|rs| hc.tier_enabled(&rs.tier))
-                    .count()
-            })
-            .unwrap_or(0);
-
         let all_agent_keys: Vec<String> = manifest.agents.keys().cloned().collect();
-        let toml_path = self.repo_dir.join("skills.toml");
 
         div()
+            .id("config-page-scroll")
             .flex_1()
-            .min_h(px(0.0))
+            .w_full()
+            .min_w_0()
+            .h_full()
             .flex()
-            .flex_row()
-            // Left column: visual pipeline + interactive editors
+            .flex_col()
+            .overflow_y_scroll()
+            .px(px(36.0))
+            .py(px(28.0))
             .child(
                 div()
-                    .id("config-editor-scroll")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h_full()
-                    .overflow_y_scroll()
-                    .p(px(16.0))
+                    .w_full()
+                    .max_w(px(860.0))
+                    .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap(px(16.0))
-                    // 1. Mental Model Pipeline Banner
+                    .gap(px(20.0))
+                    // Header
                     .child(
                         div()
-                            .p(px(14.0))
-                            .rounded(px(8.0))
-                            .bg(p.surface)
-                            .border_1()
-                            .border_color(p.border)
                             .flex()
-                            .flex_col()
-                            .gap(px(10.0))
+                            .items_start()
+                            .justify_between()
+                            .gap(px(16.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(22.0))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(p.text)
+                                            .child("Configuration"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(13.0))
+                                            .text_color(p.muted)
+                                            .child("Edit how skills.toml routes skill sources to your machines and AI runtimes."),
+                                    ),
+                            )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(8.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(13.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.text)
-                                                    .child("How skills.toml flows"),
-                                            )
-                                            .child(self.render_badge(
-                                                format!("previewing host: {focus_host_name}"),
-                                                HslaColor(p.accent),
-                                                p,
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.0))
-                                            .child(
-                                                div()
-                                                    .id("toggle-raw-toml")
-                                                    .px(px(9.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(5.0))
-                                                    .cursor_pointer()
-                                                    .bg(if self.show_raw_toml {
-                                                        alpha(p.accent, 0.2)
-                                                    } else {
-                                                        p.surface2
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if self.show_raw_toml {
-                                                        alpha(p.accent, 0.4)
-                                                    } else {
-                                                        p.border
-                                                    })
-                                                    .text_size(px(11.5))
-                                                    .text_color(if self.show_raw_toml {
-                                                        p.accent
-                                                    } else {
-                                                        p.muted
-                                                    })
-                                                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                                        v.show_raw_toml = !v.show_raw_toml;
-                                                        cx.notify();
-                                                    }))
-                                                    .child(if self.show_raw_toml {
-                                                        "Hide Raw TOML"
-                                                    } else {
-                                                        "Show Raw TOML"
-                                                    }),
-                                            )
-                                            .child(
-                                                div()
-                                                    .id("open-skills-toml")
-                                                    .px(px(9.0))
-                                                    .py(px(4.0))
-                                                    .rounded(px(5.0))
-                                                    .cursor_pointer()
-                                                    .bg(p.surface2)
-                                                    .border_1()
-                                                    .border_color(p.border)
-                                                    .hover(|s| s.bg(alpha(p.muted, 0.2)))
-                                                    .text_size(px(11.5))
-                                                    .text_color(p.text)
-                                                    .on_click(move |_: &ClickEvent, _, _| {
-                                                        #[cfg(target_os = "macos")]
-                                                        let _ = Command::new("open").arg(&toml_path).spawn();
-                                                        #[cfg(not(target_os = "macos"))]
-                                                        let _ = Command::new("xdg-open").arg(&toml_path).spawn();
-                                                    })
-                                                    .child("Open File"),
-                                            ),
-                                    ),
-                            )
-                            // 3-step visual flow cards
-                            .child(
-                                div()
-                                    .flex()
                                     .gap(px(8.0))
-                                    // Step 1: Sources
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .p(px(10.0))
+                                            .id("cfg-view-raw")
+                                            .px(px(11.0))
+                                            .py(px(6.0))
                                             .rounded(px(6.0))
-                                            .bg(p.surface2)
+                                            .bg(p.card)
                                             .border_1()
                                             .border_color(p.border)
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.accent)
-                                                    .child("1. SOURCES"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(p.text)
-                                                    .child(format!("• {in_repo_total} in-repo skills (auto-discovered)")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(p.text)
-                                                    .child(format!(
-                                                        "• {} [[repo_skills]] (external git repos)",
-                                                        manifest.repo_skills.len()
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(p.text)
-                                                    .child(format!(
-                                                        "• {enabled_ext}/{total_ext} [[external]] packs (npx skills)"
-                                                    )),
-                                            ),
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(p.surface_hover))
+                                            .text_size(px(12.0))
+                                            .text_color(p.text)
+                                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                                                v.nav_page = NavPage::RawToml;
+                                                cx.notify();
+                                            }))
+                                            .child("View Raw TOML"),
                                     )
                                     .child(
                                         div()
-                                            .flex()
-                                            .items_center()
-                                            .text_size(px(14.0))
-                                            .text_color(p.muted)
-                                            .child("→"),
-                                    )
-                                    // Step 2: Host Policy
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .p(px(10.0))
+                                            .id("cfg-apply-sync")
+                                            .px(px(12.0))
+                                            .py(px(6.0))
                                             .rounded(px(6.0))
-                                            .bg(p.surface2)
-                                            .border_1()
-                                            .border_color(alpha(p.teal, 0.4))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.teal)
-                                                    .child(format!("2. HOST POLICY ({focus_host_name})")),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(p.text)
-                                                    .child(format!(
-                                                        "• Tiers: {}",
-                                                        focus_host
-                                                            .map(|h| if h.tiers.is_empty() {
-                                                                "none".to_string()
-                                                            } else {
-                                                                h.tiers.join(", ")
-                                                            })
-                                                            .unwrap_or_else(|| "none".to_string())
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(p.text)
-                                                    .child(format!(
-                                                        "• Admits {flowing_in_repo} in-repo + {flowing_repo_skills} repo-skills"
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(p.muted)
-                                                    .child(format!(
-                                                        "• External packs: {}",
-                                                        if focus_host.map(|h| h.external).unwrap_or(false) {
-                                                            "enabled"
-                                                        } else {
-                                                            "disabled"
-                                                        }
-                                                    )),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .text_size(px(14.0))
-                                            .text_color(p.muted)
-                                            .child("→"),
-                                    )
-                                    // Step 3: Targets
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .p(px(10.0))
-                                            .rounded(px(6.0))
-                                            .bg(p.surface2)
-                                            .border_1()
-                                            .border_color(alpha(p.good, 0.35))
-                                            .flex()
-                                            .flex_col()
-                                            .gap(px(4.0))
-                                            .child(
-                                                div()
-                                                    .text_size(px(11.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(p.good)
-                                                    .child("3. TARGETS"),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(px(12.0))
-                                                    .text_color(p.text)
-                                                    .child(format!(
-                                                        "• Symlinked agents: {}",
-                                                        focus_host
-                                                            .map(|h| if h.agents.is_empty() {
-                                                                "pull-only (no symlinks)".to_string()
-                                                            } else {
-                                                                h.agents.join(", ")
-                                                            })
-                                                            .unwrap_or_else(|| "none".to_string())
-                                                    )),
-                                            )
-                                            .children(
-                                                focus_host
-                                                    .map(|h| h.consumers.clone())
-                                                    .unwrap_or_default()
-                                                    .into_iter()
-                                                    .map(|c| {
-                                                        div()
-                                                            .text_size(px(12.0))
-                                                            .text_color(p.teal)
-                                                            .child(format!(
-                                                                "• {} ({}): {}",
-                                                                c.name,
-                                                                c.kind,
-                                                                c.tiers.join(", ")
-                                                            ))
-                                                    }),
-                                            ),
+                                            .bg(p.accent_solid)
+                                            .cursor_pointer()
+                                            .hover(|s| s.bg(p.accent))
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(p.accent_text)
+                                            .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                                                v.trigger_sync(false, cx);
+                                            }))
+                                            .child(if self.syncing {
+                                                "Syncing…"
+                                            } else {
+                                                "Apply & Sync"
+                                            }),
                                     ),
                             ),
                     )
-                    // 2. Hosts Section
-                    .child(self.render_hosts_section(
-                        manifest,
-                        &current_host,
-                        &focus_host_name,
-                        &all_agent_keys,
-                        p,
-                        cx,
-                    ))
-                    // 3. Repo-Owned Skills Section
-                    .child(self.render_repo_skills_section(manifest, p, cx))
-                    // 4. External Packs Section
-                    .child(self.render_external_section(manifest, p, cx))
-                    // 5. Agent Directory Map
-                    .child(self.render_agents_map_section(manifest, p)),
-            )
-            // Optional Right Column: Live Raw skills.toml preview
-            .when(self.show_raw_toml, |el| {
-                let raw_text = self
-                    .manifest_raw
-                    .clone()
-                    .unwrap_or_else(|| "(skills.toml not found)".to_string());
-                el.child(
-                    div()
-                        .w(px(390.0))
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .bg(p.surface)
-                        .border_l_1()
-                        .border_color(p.border)
-                        .child(
-                            div()
-                                .px(px(14.0))
-                                .py(px(10.0))
-                                .border_b_1()
-                                .border_color(p.border)
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
+                    // Horizontal underline sub-tabs (strictly Config sub-sections)
+                    .child(
+                        div()
+                            .border_b_1()
+                            .border_color(p.border)
+                            .flex()
+                            .items_center()
+                            .gap(px(22.0))
+                            .children(
+                                [
+                                    (ConfigSection::Machines, "Machines & Rules"),
+                                    (ConfigSection::RepoSkills, "Repo-Linked Skills"),
+                                    (ConfigSection::ExternalPacks, "External Packs"),
+                                    (ConfigSection::AgentPaths, "Agent Paths"),
+                                ]
+                                .into_iter()
+                                .map(|(sec, label)| {
+                                    let active = section == sec;
                                     div()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(p.text)
-                                        .child("Live skills.toml"),
-                                )
-                                .child(
-                                    div()
-                                        .id("config-sync-btn")
-                                        .px(px(9.0))
-                                        .py(px(4.0))
-                                        .rounded(px(5.0))
-                                        .bg(alpha(p.good, 0.16))
-                                        .border_1()
-                                        .border_color(alpha(p.good, 0.35))
+                                        .id(SharedString::from(format!("csec-{label}")))
+                                        .pb(px(10.0))
+                                        .border_b_2()
+                                        .border_color(if active {
+                                            p.accent
+                                        } else {
+                                            alpha(p.canvas, 0.0)
+                                        })
                                         .cursor_pointer()
-                                        .hover(|s| s.bg(alpha(p.good, 0.26)))
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.good)
-                                        .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
-                                            v.trigger_sync(false, cx);
+                                        .text_size(px(13.0))
+                                        .font_weight(if active {
+                                            FontWeight::MEDIUM
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if active { p.text } else { p.muted })
+                                        .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                                            v.config_section = sec;
+                                            v.confirm_delete = None;
+                                            cx.notify();
                                         }))
-                                        .child("Apply & Sync"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .id("raw-toml-scroll")
-                                .flex_1()
-                                .overflow_y_scroll()
-                                .p(px(12.0))
-                                .bg(p.bg)
-                                .font_family(self.mono.clone())
-                                .text_size(px(11.0))
-                                .text_color(p.text)
-                                .child(raw_text),
-                        ),
-                )
-            })
+                                        .child(label)
+                                }),
+                            ),
+                    )
+                    // Active sub-section content
+                    .child(match section {
+                        ConfigSection::Machines => self
+                            .render_machines_subtab(manifest, &current_host, &all_agent_keys, p, cx)
+                            .into_any_element(),
+                        ConfigSection::RepoSkills => self
+                            .render_repo_skills_subtab(manifest, p, cx)
+                            .into_any_element(),
+                        ConfigSection::ExternalPacks => self
+                            .render_external_subtab(manifest, p, cx)
+                            .into_any_element(),
+                        ConfigSection::AgentPaths => {
+                            self.render_agents_subtab(manifest, p).into_any_element()
+                        }
+                    }),
+            )
             .into_any_element()
     }
 
-    fn render_hosts_section(
+    fn render_machines_subtab(
         &self,
         manifest: &Manifest,
         current_host: &str,
-        focus_host_name: &str,
         all_agent_keys: &[String],
         p: Palette,
         cx: &mut Context<Self>,
@@ -578,115 +377,178 @@ impl SkilldeckView {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .child(format!("Hosts & Trust Tiers ({})", manifest.hosts.len())),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.0))
-                            .text_color(p.muted)
-                            .child("Click chips to toggle tiers/agents; click card title to preview flow"),
-                    ),
-            )
+            .gap(px(16.0))
+            .child(self.helper_callout(
+                "Each machine matches by hostname, selects which trust tiers it is allowed to receive, and chooses which local coding agents get symlinked. Changes save to skills.toml — commit & push to propagate to other machines.",
+                p,
+            ))
             .children(manifest.hosts.iter().map(|(hname, hcfg)| {
                 let is_current = hname == current_host;
-                let is_focused = hname == focus_host_name;
-                let h_click = hname.clone();
                 let h_ext = hname.clone();
                 let ext_on = hcfg.external;
+                let match_str = hcfg.match_pattern.as_deref().unwrap_or("*");
+                let ssh_str = hcfg.ssh.as_deref().unwrap_or("local (no SSH)");
 
                 div()
-                    .p(px(12.0))
-                    .rounded(px(7.0))
-                    .bg(p.surface)
+                    .rounded(px(10.0))
+                    .bg(p.card)
                     .border_1()
-                    .border_color(if is_focused { p.accent } else { p.border })
+                    .border_color(if self.config_focus_host.as_deref() == Some(hname.as_str()) {
+                        p.accent
+                    } else {
+                        p.border
+                    })
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    // Host header row
+                    // Row 0: Machine title + status badge
                     .child(
                         div()
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .border_b_1()
+                            .border_color(p.border)
                             .flex()
                             .items_center()
                             .justify_between()
                             .child(
                                 div()
-                                    .id(SharedString::from(format!("focus-host-{hname}")))
-                                    .cursor_pointer()
+                                    .text_size(px(14.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child(hname.clone()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(9.0))
+                                    .py(px(3.0))
+                                    .rounded(px(5.0))
+                                    .bg(p.canvas)
+                                    .border_1()
+                                    .border_color(p.border)
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
-                                    .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                        v.config_focus_host = Some(h_click.clone());
-                                        cx.notify();
-                                    }))
+                                    .gap(px(6.0))
                                     .child(
                                         div()
-                                            .text_size(px(13.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.text)
-                                            .child(hname.clone()),
+                                            .w(px(6.0))
+                                            .h(px(6.0))
+                                            .rounded_full()
+                                            .bg(if is_current {
+                                                p.good
+                                            } else if hcfg.ssh.is_some() {
+                                                p.accent
+                                            } else {
+                                                p.subtle
+                                            }),
                                     )
-                                    .when(is_current, |el| {
-                                        el.child(self.render_badge("this machine", HslaColor(p.good), p))
-                                    })
-                                    .when_some(hcfg.match_pattern.clone(), |el, m| {
-                                        el.child(
-                                            div()
-                                                .font_family(self.mono.clone())
-                                                .text_size(px(11.0))
-                                                .text_color(p.muted)
-                                                .child(format!("match: {m}")),
-                                        )
-                                    }),
+                                    .child(
+                                        div()
+                                            .font_family(self.mono.clone())
+                                            .text_size(px(11.0))
+                                            .text_color(p.muted)
+                                            .child(if is_current {
+                                                "Active · This machine"
+                                            } else if hcfg.ssh.is_some() {
+                                                "SSH Peer"
+                                            } else {
+                                                "Git-only Profile"
+                                            }),
+                                    ),
+                            ),
+                    )
+                    // Row 1: Hostname Match & SSH Target
+                    .child(
+                        div()
+                            .px(px(16.0))
+                            .py(px(11.0))
+                            .border_b_1()
+                            .border_color(alpha(p.border, 0.7))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.muted)
+                                    .child("Hostname Match & SSH Target"),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .gap(px(8.0))
-                                    .when_some(hcfg.ssh.clone(), |el, s| {
-                                        el.child(
-                                            div()
-                                                .font_family(self.mono.clone())
-                                                .text_size(px(11.0))
-                                                .text_color(p.muted)
-                                                .child(format!("ssh: {s}")),
-                                        )
-                                    })
                                     .child(
                                         div()
-                                            .id(SharedString::from(format!("host-ext-{hname}")))
                                             .px(px(8.0))
-                                            .py(px(2.5))
-                                            .rounded(px(4.0))
-                                            .cursor_pointer()
-                                            .bg(if ext_on {
-                                                alpha(p.busy, 0.18)
-                                            } else {
-                                                p.surface2
-                                            })
+                                            .py(px(3.0))
+                                            .rounded(px(5.0))
+                                            .bg(p.canvas)
                                             .border_1()
-                                            .border_color(if ext_on {
-                                                alpha(p.busy, 0.4)
+                                            .border_color(p.border)
+                                            .font_family(self.mono.clone())
+                                            .text_size(px(11.5))
+                                            .text_color(p.text)
+                                            .child(match_str.to_string()),
+                                    )
+                                    .child(div().text_size(px(11.5)).text_color(p.subtle).child("/"))
+                                    .child(
+                                        div()
+                                            .px(px(8.0))
+                                            .py(px(3.0))
+                                            .rounded(px(5.0))
+                                            .bg(p.canvas)
+                                            .border_1()
+                                            .border_color(p.border)
+                                            .font_family(self.mono.clone())
+                                            .text_size(px(11.5))
+                                            .text_color(p.muted)
+                                            .child(ssh_str.to_string()),
+                                    ),
+                            ),
+                    )
+                    // Row 2: Allowed Trust Tiers
+                    .child(
+                        div()
+                            .px(px(16.0))
+                            .py(px(11.0))
+                            .border_b_1()
+                            .border_color(alpha(p.border, 0.7))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.muted)
+                                    .child("Allowed Trust Tiers"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .children(STANDARD_TIERS.iter().map(|tier| {
+                                        let enabled = hcfg.tier_enabled(tier);
+                                        let hn = hname.clone();
+                                        let tn = (*tier).to_string();
+                                        div()
+                                            .id(SharedString::from(format!("ht-{hname}-{tier}")))
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(5.0))
+                                            .cursor_pointer()
+                                            .bg(if enabled { p.accent_solid } else { p.canvas })
+                                            .border_1()
+                                            .border_color(if enabled { p.accent } else { p.border })
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if enabled {
+                                                p.accent_text
                                             } else {
-                                                p.border
+                                                p.muted
                                             })
-                                            .text_size(px(11.0))
-                                            .text_color(if ext_on { p.busy } else { p.muted })
                                             .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                                match ops::toggle_host_external(&v.repo_dir, &h_ext) {
+                                                match ops::toggle_host_tier(&v.repo_dir, &hn, &tn) {
                                                     Ok(m) => {
                                                         v.flash = Some((true, m.detail));
                                                         v.reload_manifest_and_refresh(cx);
@@ -697,164 +559,149 @@ impl SkilldeckView {
                                                     }
                                                 }
                                             }))
-                                            .child(if ext_on {
-                                                "external: on"
-                                            } else {
-                                                "external: off"
-                                            }),
-                                    ),
+                                            .child(*tier)
+                                    })),
                             ),
                     )
-                    // Tiers toggle row
+                    // Row 3: Target Coding Agents
                     .child(
                         div()
+                            .px(px(16.0))
+                            .py(px(11.0))
+                            .border_b_1()
+                            .border_color(alpha(p.border, 0.7))
                             .flex()
-                            .flex_wrap()
                             .items_center()
-                            .gap(px(6.0))
+                            .justify_between()
                             .child(
                                 div()
-                                    .w(px(58.0))
-                                    .text_size(px(11.0))
+                                    .text_size(px(12.5))
                                     .text_color(p.muted)
-                                    .child("Tiers:"),
+                                    .child("Target Coding Agents"),
                             )
-                            .children(STANDARD_TIERS.iter().map(|tier| {
-                                let enabled = hcfg.tier_enabled(tier);
-                                let hn = hname.clone();
-                                let tn = (*tier).to_string();
-                                div()
-                                    .id(SharedString::from(format!("ht-{hname}-{tier}")))
-                                    .px(px(8.0))
-                                    .py(px(2.5))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .bg(if enabled {
-                                        alpha(p.teal, 0.18)
-                                    } else {
-                                        p.surface2
-                                    })
-                                    .border_1()
-                                    .border_color(if enabled {
-                                        alpha(p.teal, 0.45)
-                                    } else {
-                                        p.border
-                                    })
-                                    .text_size(px(11.5))
-                                    .font_weight(if enabled {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if enabled { p.teal } else { p.muted })
-                                    .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                        match ops::toggle_host_tier(&v.repo_dir, &hn, &tn) {
-                                            Ok(m) => {
-                                                v.flash = Some((true, m.detail));
-                                                v.reload_manifest_and_refresh(cx);
-                                            }
-                                            Err(e) => {
-                                                v.flash = Some((false, format!("{e:#}")));
-                                                cx.notify();
-                                            }
-                                        }
-                                    }))
-                                    .child(if enabled {
-                                        format!("✓ {tier}")
-                                    } else {
-                                        (*tier).to_string()
-                                    })
-                            })),
-                    )
-                    // Agents toggle row
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(6.0))
                             .child(
                                 div()
-                                    .w(px(58.0))
-                                    .text_size(px(11.0))
-                                    .text_color(p.muted)
-                                    .child("Agents:"),
-                            )
-                            .children(all_agent_keys.iter().map(|agent| {
-                                let enabled = hcfg.agents.iter().any(|a| a == agent);
-                                let hn = hname.clone();
-                                let an = agent.clone();
-                                div()
-                                    .id(SharedString::from(format!("ha-{hname}-{agent}")))
-                                    .px(px(8.0))
-                                    .py(px(2.5))
-                                    .rounded(px(4.0))
-                                    .cursor_pointer()
-                                    .bg(if enabled {
-                                        alpha(p.accent, 0.18)
-                                    } else {
-                                        p.surface2
-                                    })
-                                    .border_1()
-                                    .border_color(if enabled {
-                                        alpha(p.accent, 0.45)
-                                    } else {
-                                        p.border
-                                    })
-                                    .text_size(px(11.5))
-                                    .font_weight(if enabled {
-                                        FontWeight::MEDIUM
-                                    } else {
-                                        FontWeight::NORMAL
-                                    })
-                                    .text_color(if enabled { p.accent } else { p.muted })
-                                    .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
-                                        match ops::toggle_host_agent(&v.repo_dir, &hn, &an) {
-                                            Ok(m) => {
-                                                v.flash = Some((true, m.detail));
-                                                v.reload_manifest_and_refresh(cx);
-                                            }
-                                            Err(e) => {
-                                                v.flash = Some((false, format!("{e:#}")));
-                                                cx.notify();
-                                            }
-                                        }
-                                    }))
-                                    .child(if enabled {
-                                        format!("✓ {agent}")
-                                    } else {
-                                        agent.clone()
-                                    })
-                            })),
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .children(all_agent_keys.iter().map(|agent| {
+                                        let enabled = hcfg.agents.iter().any(|a| a == agent);
+                                        let hn = hname.clone();
+                                        let an = agent.clone();
+                                        div()
+                                            .id(SharedString::from(format!("ha-{hname}-{agent}")))
+                                            .px(px(10.0))
+                                            .py(px(4.0))
+                                            .rounded(px(5.0))
+                                            .cursor_pointer()
+                                            .bg(if enabled { p.accent_solid } else { p.canvas })
+                                            .border_1()
+                                            .border_color(if enabled { p.accent } else { p.border })
+                                            .text_size(px(11.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if enabled {
+                                                p.accent_text
+                                            } else {
+                                                p.muted
+                                            })
+                                            .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                                                match ops::toggle_host_agent(&v.repo_dir, &hn, &an)
+                                                {
+                                                    Ok(m) => {
+                                                        v.flash = Some((true, m.detail));
+                                                        v.reload_manifest_and_refresh(cx);
+                                                    }
+                                                    Err(e) => {
+                                                        v.flash = Some((false, format!("{e:#}")));
+                                                        cx.notify();
+                                                    }
+                                                }
+                                            }))
+                                            .child(agent.clone())
+                                    })),
+                            ),
                     )
-                    // Extra consumers (if any)
+                    // Row 4: Mounted Bots (when configured)
                     .when(!hcfg.consumers.is_empty(), |el| {
                         el.child(
                             div()
+                                .px(px(16.0))
+                                .py(px(11.0))
+                                .border_b_1()
+                                .border_color(alpha(p.border, 0.7))
                                 .flex()
-                                .flex_wrap()
                                 .items_center()
-                                .gap(px(6.0))
+                                .justify_between()
                                 .child(
                                     div()
-                                        .w(px(58.0))
-                                        .text_size(px(11.0))
+                                        .text_size(px(12.5))
                                         .text_color(p.muted)
-                                        .child("Bots:"),
+                                        .child("Mounted Bots"),
                                 )
-                                .children(hcfg.consumers.iter().map(|c| {
-                                    self.render_badge(
-                                        format!("{} ({}) → {}", c.name, c.kind, c.tiers.join(", ")),
-                                        HslaColor(p.good),
-                                        p,
-                                    )
-                                })),
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .children(hcfg.consumers.iter().map(|c| {
+                                            div()
+                                                .px(px(9.0))
+                                                .py(px(3.0))
+                                                .rounded(px(5.0))
+                                                .bg(p.canvas)
+                                                .border_1()
+                                                .border_color(p.border)
+                                                .font_family(self.mono.clone())
+                                                .text_size(px(11.5))
+                                                .text_color(p.text)
+                                                .child(format!(
+                                                    "{} ({}) · {}",
+                                                    c.name,
+                                                    c.kind,
+                                                    c.tiers.join(", ")
+                                                ))
+                                        })),
+                                ),
                         )
                     })
+                    // Row 5: External Packs toggle switch
+                    .child(
+                        div()
+                            .px(px(16.0))
+                            .py(px(11.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(p.muted)
+                                    .child("External Packs (npx skills)"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("host-ext-{hname}")))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
+                                        match ops::toggle_host_external(&v.repo_dir, &h_ext) {
+                                            Ok(m) => {
+                                                v.flash = Some((true, m.detail));
+                                                v.reload_manifest_and_refresh(cx);
+                                            }
+                                            Err(e) => {
+                                                v.flash = Some((false, format!("{e:#}")));
+                                                cx.notify();
+                                            }
+                                        }
+                                    }))
+                                    .child(self.render_switch(ext_on, p)),
+                            ),
+                    )
             }))
     }
 
-    fn render_repo_skills_section(
+    fn render_repo_skills_subtab(
         &self,
         manifest: &Manifest,
         p: Palette,
@@ -863,7 +710,11 @@ impl SkilldeckView {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(14.0))
+            .child(self.helper_callout(
+                "Repo-linked skills keep their source of truth in another Git repository. If local_path exists on a machine, skilldeck links directly to it; otherwise it sparse-clones just that subfolder into ~/.cache/skilldeck/repos/.",
+                p,
+            ))
             .child(
                 div()
                     .flex()
@@ -871,28 +722,23 @@ impl SkilldeckView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child(format!(
-                                "Repo-Owned Skills — [[repo_skills]] ({})",
-                                manifest.repo_skills.len()
-                            )),
+                            .child(format!("{} configured", manifest.repo_skills.len())),
                     )
                     .child(
                         div()
                             .id("btn-add-repo-skill")
-                            .px(px(9.0))
-                            .py(px(4.0))
-                            .rounded(px(5.0))
-                            .bg(alpha(p.teal, 0.16))
-                            .border_1()
-                            .border_color(alpha(p.teal, 0.38))
+                            .px(px(11.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(p.accent_solid)
                             .cursor_pointer()
-                            .hover(|s| s.bg(alpha(p.teal, 0.26)))
-                            .text_size(px(11.5))
+                            .hover(|s| s.bg(p.accent))
+                            .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.teal)
+                            .text_color(p.accent_text)
                             .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                                 if v.add_repo_form.is_some() {
                                     v.add_repo_form = None;
@@ -911,26 +757,26 @@ impl SkilldeckView {
                             }),
                     ),
             )
-            // Inline Add Repo Skill form
             .when_some(self.add_repo_form.clone(), |el, form| {
                 el.child(self.render_add_repo_form(&form, p, cx))
             })
-            // Existing repo_skills cards
             .children(manifest.repo_skills.iter().map(|rs| {
                 let (_, via) = scanner::resolve_repo_skill_source(rs);
                 let confirming = self.confirm_delete.as_deref() == Some(&rs.name);
                 let rm_name = rs.name.clone();
                 div()
-                    .p(px(12.0))
-                    .rounded(px(7.0))
-                    .bg(p.surface)
+                    .rounded(px(10.0))
+                    .bg(p.card)
                     .border_1()
                     .border_color(p.border)
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
                     .child(
                         div()
+                            .px(px(16.0))
+                            .py(px(12.0))
+                            .border_b_1()
+                            .border_color(alpha(p.border, 0.7))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -938,44 +784,48 @@ impl SkilldeckView {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(8.0))
+                                    .gap(px(10.0))
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
+                                            .text_size(px(14.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(p.text)
                                             .child(rs.name.clone()),
                                     )
-                                    .child(self.render_badge(via, HslaColor(p.teal), p)),
+                                    .child(
+                                        div()
+                                            .px(px(8.0))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(alpha(p.good, 0.12))
+                                            .border_1()
+                                            .border_color(alpha(p.good, 0.3))
+                                            .font_family(self.mono.clone())
+                                            .text_size(px(10.5))
+                                            .text_color(p.good)
+                                            .child(via),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .gap(px(6.0))
                                     .children(STANDARD_TIERS.iter().map(|t| {
                                         let active = rs.tier == *t;
                                         let sname = rs.name.clone();
                                         let tname = (*t).to_string();
                                         div()
                                             .id(SharedString::from(format!("rst-{}-{t}", rs.name)))
-                                            .px(px(7.0))
-                                            .py(px(2.0))
+                                            .px(px(8.0))
+                                            .py(px(3.0))
                                             .rounded(px(4.0))
                                             .cursor_pointer()
-                                            .bg(if active {
-                                                alpha(p.accent, 0.2)
-                                            } else {
-                                                p.surface2
-                                            })
+                                            .bg(if active { p.accent_solid } else { p.canvas })
                                             .border_1()
-                                            .border_color(if active {
-                                                alpha(p.accent, 0.45)
-                                            } else {
-                                                p.border
-                                            })
+                                            .border_color(if active { p.accent } else { p.border })
                                             .text_size(px(11.0))
-                                            .text_color(if active { p.accent } else { p.muted })
+                                            .text_color(if active { p.accent_text } else { p.muted })
                                             .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                                 match ops::set_skill_tier(&v.repo_dir, &sname, &tname)
                                                 {
@@ -995,21 +845,17 @@ impl SkilldeckView {
                                         div()
                                             .id(SharedString::from(format!("rm-rs-{}", rs.name)))
                                             .ml(px(6.0))
-                                            .px(px(8.0))
-                                            .py(px(2.0))
+                                            .px(px(9.0))
+                                            .py(px(3.0))
                                             .rounded(px(4.0))
                                             .cursor_pointer()
                                             .bg(if confirming {
-                                                alpha(p.bad, 0.24)
+                                                alpha(p.bad, 0.2)
                                             } else {
-                                                p.surface2
+                                                p.canvas
                                             })
                                             .border_1()
-                                            .border_color(if confirming {
-                                                alpha(p.bad, 0.55)
-                                            } else {
-                                                p.border
-                                            })
+                                            .border_color(if confirming { p.bad } else { p.border })
                                             .text_size(px(11.0))
                                             .text_color(if confirming { p.bad } else { p.muted })
                                             .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
@@ -1035,25 +881,33 @@ impl SkilldeckView {
                                     ),
                             ),
                     )
-                    .when_some(rs.repo.clone(), |el, repo| {
-                        let sub = rs.path.as_deref().unwrap_or("");
-                        el.child(
-                            div()
-                                .font_family(self.mono.clone())
-                                .text_size(px(11.0))
-                                .text_color(p.muted)
-                                .child(format!("repo: {repo}  path: {sub}")),
-                        )
-                    })
-                    .when_some(rs.local_path.clone(), |el, lp| {
-                        el.child(
-                            div()
-                                .font_family(self.mono.clone())
-                                .text_size(px(11.0))
-                                .text_color(p.text)
-                                .child(format!("local_path: {lp}")),
-                        )
-                    })
+                    .child(
+                        div()
+                            .px(px(16.0))
+                            .py(px(10.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .when_some(rs.repo.clone(), |el, repo| {
+                                let sub = rs.path.as_deref().unwrap_or("");
+                                el.child(
+                                    div()
+                                        .font_family(self.mono.clone())
+                                        .text_size(px(11.5))
+                                        .text_color(p.muted)
+                                        .child(format!("Git: {repo}  ·  Path: {sub}")),
+                                )
+                            })
+                            .when_some(rs.local_path.clone(), |el, lp| {
+                                el.child(
+                                    div()
+                                        .font_family(self.mono.clone())
+                                        .text_size(px(11.5))
+                                        .text_color(p.text)
+                                        .child(format!("Local override: {lp}")),
+                                )
+                            }),
+                    )
             }))
     }
 
@@ -1074,11 +928,11 @@ impl SkilldeckView {
             div()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
+                .gap(px(10.0))
                 .child(
                     div()
-                        .w(px(82.0))
-                        .text_size(px(11.5))
+                        .w(px(90.0))
+                        .text_size(px(12.0))
                         .text_color(p.muted)
                         .child(label),
                 )
@@ -1086,16 +940,16 @@ impl SkilldeckView {
                     div()
                         .id(id)
                         .flex_1()
-                        .px(px(8.0))
-                        .py(px(5.0))
-                        .rounded(px(5.0))
-                        .bg(p.bg)
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .bg(p.canvas)
                         .border_1()
                         .border_color(if is_focused { p.accent } else { p.border })
                         .cursor_text()
                         .font_family(self.mono.clone())
-                        .text_size(px(11.5))
-                        .text_color(if val.is_empty() { p.muted } else { p.text })
+                        .text_size(px(12.0))
+                        .text_color(if val.is_empty() { p.subtle } else { p.text })
                         .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                             v.focused_field = Some(field);
                             cx.notify();
@@ -1111,24 +965,24 @@ impl SkilldeckView {
         };
 
         div()
-            .p(px(12.0))
-            .rounded(px(7.0))
-            .bg(p.surface2)
+            .p(px(16.0))
+            .rounded(px(10.0))
+            .bg(p.card)
             .border_1()
-            .border_color(alpha(p.teal, 0.45))
+            .border_color(p.accent)
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(10.0))
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(13.0))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.teal)
-                    .child("New [[repo_skills]] entry (Tab to switch fields, Enter to save)"),
+                    .text_color(p.text)
+                    .child("Add Repo-Linked Skill (Tab switches fields · Enter saves)"),
             )
             .child(field_row(
                 "f-repo-name",
-                "Name",
+                "Skill Name",
                 &form.name,
                 "my-skill",
                 FormField::RepoName,
@@ -1155,7 +1009,7 @@ impl SkilldeckView {
             ))
             .child(field_row(
                 "f-repo-local",
-                "Local path",
+                "Local Path",
                 &form.local_path,
                 "~/projects/repo/skills/my-skill (optional)",
                 FormField::RepoLocalPath,
@@ -1164,6 +1018,7 @@ impl SkilldeckView {
             ))
             .child(
                 div()
+                    .pt(px(4.0))
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1174,25 +1029,25 @@ impl SkilldeckView {
                             .gap(px(6.0))
                             .child(
                                 div()
-                                    .w(px(82.0))
-                                    .text_size(px(11.5))
+                                    .w(px(90.0))
+                                    .text_size(px(12.0))
                                     .text_color(p.muted)
-                                    .child("Tier"),
+                                    .child("Trust Tier"),
                             )
                             .children(STANDARD_TIERS.iter().map(|t| {
                                 let active = form.tier == *t;
                                 let tn = (*t).to_string();
                                 div()
                                     .id(SharedString::from(format!("new-tier-{t}")))
-                                    .px(px(8.0))
-                                    .py(px(3.0))
-                                    .rounded(px(4.0))
+                                    .px(px(9.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
                                     .cursor_pointer()
-                                    .bg(if active { alpha(p.accent, 0.2) } else { p.bg })
+                                    .bg(if active { p.accent_solid } else { p.canvas })
                                     .border_1()
                                     .border_color(if active { p.accent } else { p.border })
-                                    .text_size(px(11.0))
-                                    .text_color(if active { p.accent } else { p.muted })
+                                    .text_size(px(11.5))
+                                    .text_color(if active { p.accent_text } else { p.muted })
                                     .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                         if let Some(f) = &mut v.add_repo_form {
                                             f.tier = tn.clone();
@@ -1205,16 +1060,15 @@ impl SkilldeckView {
                     .child(
                         div()
                             .id("save-repo-skill")
-                            .px(px(12.0))
-                            .py(px(5.0))
-                            .rounded(px(5.0))
-                            .bg(alpha(p.good, 0.2))
-                            .border_1()
-                            .border_color(alpha(p.good, 0.45))
+                            .px(px(14.0))
+                            .py(px(6.0))
+                            .rounded(px(6.0))
+                            .bg(p.accent_solid)
                             .cursor_pointer()
+                            .hover(|s| s.bg(p.accent))
                             .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.good)
+                            .text_color(p.accent_text)
                             .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                                 v.submit_active_form(cx);
                             }))
@@ -1223,7 +1077,7 @@ impl SkilldeckView {
             )
     }
 
-    fn render_external_section(
+    fn render_external_subtab(
         &self,
         manifest: &Manifest,
         p: Palette,
@@ -1232,7 +1086,11 @@ impl SkilldeckView {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(14.0))
+            .child(self.helper_callout(
+                "External packs are third-party GitHub skill collections installed globally via `npx skills` on machines where External Packs is enabled. Toggle any pack off to skip it without losing the entry.",
+                p,
+            ))
             .child(
                 div()
                     .flex()
@@ -1240,28 +1098,23 @@ impl SkilldeckView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(p.text)
-                            .child(format!(
-                                "External 3rd-Party Packs — [[external]] ({})",
-                                manifest.external.len()
-                            )),
+                            .child(format!("{} packs declared", manifest.external.len())),
                     )
                     .child(
                         div()
                             .id("btn-add-ext")
-                            .px(px(9.0))
-                            .py(px(4.0))
-                            .rounded(px(5.0))
-                            .bg(alpha(p.busy, 0.16))
-                            .border_1()
-                            .border_color(alpha(p.busy, 0.38))
+                            .px(px(11.0))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .bg(p.accent_solid)
                             .cursor_pointer()
-                            .hover(|s| s.bg(alpha(p.busy, 0.26)))
-                            .text_size(px(11.5))
+                            .hover(|s| s.bg(p.accent))
+                            .text_size(px(12.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(p.busy)
+                            .text_color(p.accent_text)
                             .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                                 if v.add_ext_form.is_some() {
                                     v.add_ext_form = None;
@@ -1280,34 +1133,33 @@ impl SkilldeckView {
                             }),
                     ),
             )
-            // Inline Add External Pack form
             .when_some(self.add_ext_form.clone(), |el, form| {
                 let is_focused = self.focused_field == Some(FormField::ExternalSource);
                 el.child(
                     div()
-                        .p(px(10.0))
-                        .rounded(px(7.0))
-                        .bg(p.surface2)
+                        .p(px(12.0))
+                        .rounded(px(8.0))
+                        .bg(p.card)
                         .border_1()
-                        .border_color(alpha(p.busy, 0.45))
+                        .border_color(p.accent)
                         .flex()
                         .items_center()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .child(
                             div()
                                 .id("f-ext-source")
                                 .flex_1()
-                                .px(px(8.0))
-                                .py(px(5.0))
-                                .rounded(px(5.0))
-                                .bg(p.bg)
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(p.canvas)
                                 .border_1()
                                 .border_color(if is_focused { p.accent } else { p.border })
                                 .cursor_text()
                                 .font_family(self.mono.clone())
                                 .text_size(px(12.0))
                                 .text_color(if form.source.is_empty() {
-                                    p.muted
+                                    p.subtle
                                 } else {
                                     p.text
                                 })
@@ -1326,16 +1178,14 @@ impl SkilldeckView {
                         .child(
                             div()
                                 .id("save-ext-pack")
-                                .px(px(12.0))
-                                .py(px(5.0))
-                                .rounded(px(5.0))
-                                .bg(alpha(p.good, 0.2))
-                                .border_1()
-                                .border_color(alpha(p.good, 0.45))
+                                .px(px(14.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(p.accent_solid)
                                 .cursor_pointer()
                                 .text_size(px(12.0))
                                 .font_weight(FontWeight::MEDIUM)
-                                .text_color(p.good)
+                                .text_color(p.accent_text)
                                 .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
                                     v.submit_active_form(cx);
                                 }))
@@ -1343,11 +1193,10 @@ impl SkilldeckView {
                         ),
                 )
             })
-            // External pack list
             .child(
                 div()
-                    .rounded(px(7.0))
-                    .bg(p.surface)
+                    .rounded(px(10.0))
+                    .bg(p.card)
                     .border_1()
                     .border_color(p.border)
                     .flex()
@@ -1357,45 +1206,29 @@ impl SkilldeckView {
                         let src_rm = pack.source.clone();
                         let confirming = self.confirm_delete.as_deref() == Some(&pack.source);
                         div()
-                            .px(px(12.0))
-                            .py(px(8.0))
+                            .px(px(16.0))
+                            .py(px(11.0))
                             .border_b_1()
-                            .border_color(alpha(p.border, 0.55))
+                            .border_color(alpha(p.border, 0.7))
                             .flex()
                             .items_center()
                             .justify_between()
                             .child(
                                 div()
                                     .font_family(self.mono.clone())
-                                    .text_size(px(12.0))
-                                    .text_color(if pack.enabled { p.text } else { p.muted })
+                                    .text_size(px(12.5))
+                                    .text_color(if pack.enabled { p.text } else { p.subtle })
                                     .child(pack.source.clone()),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(6.0))
+                                    .gap(px(12.0))
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("ext-en-{}", pack.source)))
-                                            .px(px(8.0))
-                                            .py(px(2.0))
-                                            .rounded(px(4.0))
                                             .cursor_pointer()
-                                            .bg(if pack.enabled {
-                                                alpha(p.good, 0.16)
-                                            } else {
-                                                p.surface2
-                                            })
-                                            .border_1()
-                                            .border_color(if pack.enabled {
-                                                alpha(p.good, 0.4)
-                                            } else {
-                                                p.border
-                                            })
-                                            .text_size(px(11.0))
-                                            .text_color(if pack.enabled { p.good } else { p.muted })
                                             .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
                                                 match ops::toggle_external_pack_enabled(
                                                     &v.repo_dir,
@@ -1411,30 +1244,22 @@ impl SkilldeckView {
                                                     }
                                                 }
                                             }))
-                                            .child(if pack.enabled {
-                                                "enabled"
-                                            } else {
-                                                "disabled"
-                                            }),
+                                            .child(self.render_switch(pack.enabled, p)),
                                     )
                                     .child(
                                         div()
                                             .id(SharedString::from(format!("rm-ext-{}", pack.source)))
                                             .px(px(8.0))
-                                            .py(px(2.0))
+                                            .py(px(3.0))
                                             .rounded(px(4.0))
                                             .cursor_pointer()
                                             .bg(if confirming {
-                                                alpha(p.bad, 0.24)
+                                                alpha(p.bad, 0.2)
                                             } else {
-                                                p.surface2
+                                                p.canvas
                                             })
                                             .border_1()
-                                            .border_color(if confirming {
-                                                alpha(p.bad, 0.55)
-                                            } else {
-                                                p.border
-                                            })
+                                            .border_color(if confirming { p.bad } else { p.border })
                                             .text_size(px(11.0))
                                             .text_color(if confirming { p.bad } else { p.muted })
                                             .on_click(cx.listener(move |v, _: &ClickEvent, _, cx| {
@@ -1463,51 +1288,179 @@ impl SkilldeckView {
             )
     }
 
-    fn render_agents_map_section(&self, manifest: &Manifest, p: Palette) -> impl IntoElement {
+    fn render_agents_subtab(&self, manifest: &Manifest, p: Palette) -> impl IntoElement {
         div()
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(14.0))
+            .child(self.helper_callout(
+                "Maps each short agent name used in [hosts.*].agents to the directory on disk where that AI coding tool reads user-level skills. Symlinks are created using $HOME on each OS.",
+                p,
+            ))
             .child(
                 div()
-                    .text_size(px(12.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child(format!("Agent Target Directories — [agents] ({})", manifest.agents.len())),
-            )
-            .child(
-                div()
-                    .rounded(px(7.0))
-                    .bg(p.surface)
+                    .rounded(px(10.0))
+                    .bg(p.card)
                     .border_1()
                     .border_color(p.border)
                     .flex()
                     .flex_col()
                     .children(manifest.agents.iter().map(|(k, v)| {
                         div()
-                            .px(px(12.0))
-                            .py(px(7.0))
+                            .px(px(16.0))
+                            .py(px(12.0))
                             .border_b_1()
-                            .border_color(alpha(p.border, 0.5))
+                            .border_color(alpha(p.border, 0.7))
                             .flex()
                             .items_center()
-                            .gap(px(12.0))
+                            .justify_between()
                             .child(
                                 div()
-                                    .w(px(90.0))
-                                    .text_size(px(12.0))
+                                    .text_size(px(13.0))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(p.accent)
+                                    .text_color(p.text)
                                     .child(k.clone()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(10.0))
+                                    .py(px(4.0))
+                                    .rounded(px(5.0))
+                                    .bg(p.canvas)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .font_family(self.mono.clone())
+                                    .text_size(px(12.0))
+                                    .text_color(p.muted)
+                                    .child(v.clone()),
+                            )
+                    })),
+            )
+    }
+
+    /// Screen 4: Dedicated Raw skills.toml page
+    pub(crate) fn render_raw_toml_page(&self, p: Palette, cx: &mut Context<Self>) -> impl IntoElement {
+        let toml_path = self.repo_dir.join("skills.toml");
+        let path_display = paths::contract_tilde(&toml_path);
+        let raw_text = self
+            .manifest_raw
+            .clone()
+            .unwrap_or_else(|| "(skills.toml not found)".to_string());
+
+        div()
+            .flex_1()
+            .w_full()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .px(px(36.0))
+            .py(px(28.0))
+            .gap(px(16.0))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_size(px(22.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child("Raw skills.toml"),
                             )
                             .child(
                                 div()
                                     .font_family(self.mono.clone())
                                     .text_size(px(12.0))
+                                    .text_color(p.muted)
+                                    .child(path_display),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .id("raw-open-editor")
+                                    .px(px(11.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.card)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.surface_hover))
+                                    .text_size(px(12.0))
                                     .text_color(p.text)
-                                    .child(v.clone()),
+                                    .on_click(move |_: &ClickEvent, _, _| {
+                                        #[cfg(target_os = "macos")]
+                                        let _ = Command::new("open").arg(&toml_path).spawn();
+                                        #[cfg(not(target_os = "macos"))]
+                                        let _ = Command::new("xdg-open").arg(&toml_path).spawn();
+                                    })
+                                    .child("Open in Editor"),
                             )
-                    })),
+                            .child(
+                                div()
+                                    .id("raw-back-cfg")
+                                    .px(px(11.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.card)
+                                    .border_1()
+                                    .border_color(p.border)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.surface_hover))
+                                    .text_size(px(12.0))
+                                    .text_color(p.text)
+                                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                                        v.nav_page = NavPage::Configuration;
+                                        cx.notify();
+                                    }))
+                                    .child("Guided Editor"),
+                            )
+                            .child(
+                                div()
+                                    .id("raw-apply-sync")
+                                    .px(px(12.0))
+                                    .py(px(6.0))
+                                    .rounded(px(6.0))
+                                    .bg(p.accent_solid)
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(p.accent))
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.accent_text)
+                                    .on_click(cx.listener(|v, _: &ClickEvent, _, cx| {
+                                        v.trigger_sync(false, cx);
+                                    }))
+                                    .child("Apply & Sync"),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .id("raw-toml-page-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .p(px(18.0))
+                    .rounded(px(10.0))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.border)
+                    .font_family(self.mono.clone())
+                    .text_size(px(12.0))
+                    .line_height(px(19.0))
+                    .text_color(p.text)
+                    .child(raw_text),
             )
     }
 }

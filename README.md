@@ -2,17 +2,18 @@
 
 Unified AI agent skills manager across coding agents and machines — single-binary **CLI + stdio MCP server + native [GPUI](https://www.gpui.rs/) desktop matrix**.
 
-Reads one declarative `skills.toml` in your skills repository (combining host profiles, agent target directories, `[[repo_skills]]` sparse/local git repos, and `[[external]]` packs) while auto-discovering in-repo skills under `skills/<tier>/*/SKILL.md`.
+Reads one declarative `skills.toml` in your skills repository (combining machine profiles, agent target directories, `[[repo_skills]]` sparse/local git repos, and `[[external]]` packs) while auto-discovering in-repo skills under `skills/<tier>/*/SKILL.md`.
+
+> **New to `skilldeck`?** Read [**CONCEPTS.md**](CONCEPTS.md) first for the full mental model: how machines connect via Git + on-demand SSH, how Trust Tiers filter skills per machine, how Coding Agents (symlinks) differ from Mounted Bots (real folders), and what you can change.
 
 ## Features
 
-- **Single manifest (`skills.toml`)** — see [skills.example.toml](skills.example.toml) for the full schema.
-- **Native GPUI visual matrix (`skilldeck gui`)**:
-  - **By Agent view**: rows = every discovered skill (`in-repo`, `repo-skill`, `external`, `linked-repo`, `local`), columns = configured agents (`agents`, `claude`, `codex`, `gemini`, `grok`, plus local consumers like OpenClaw / Hermes).
-  - **By Host view**: queries configured SSH peers (`skilldeck status --json`) in parallel — zero daemon, zero open ports.
-  - **Config view**: visual 3-step pipeline (`Sources → Host Policy → Targets`) explaining what `skills.toml` does per host, interactive toggles for host tiers/agents/external packs, inline forms to add/remove `[[repo_skills]]` and `[[external]]` entries, and a live raw `skills.toml` preview.
-  - **Filters & search**: filter by source, tier, `Issues only`, or type anywhere to search.
-  - **Inspector drawer**: click any skill for its parsed `SKILL.md` description, origin, canonical path, per-agent symlink status, markdown preview, and quick open/sync actions.
+- **Single manifest (`skills.toml`)** — see [CONCEPTS.md](CONCEPTS.md) for the mental model and [skills.example.toml](skills.example.toml) for the full schema.
+- **Native GPUI desktop app (`skilldeck gui`)** with a clear sidebar separating **Workspace** from **Settings**:
+  - **Overview** (`Workspace`): live 3-stage sync topology diagram (`Source of Truth` ──Git pull──▶ `Connected Machines` ──Symlinks or Mount──▶ `Local AI Runtimes`) plus a 2×2 **Key Concepts** walkthrough explaining every primitive.
+  - **Skills** (`Workspace`): compact dot-matrix inventory with an inner **By Agent | By Machine** view pivot (`By Machine` queries SSH peers via `skilldeck status --json` in parallel — zero daemon, zero open ports), source/issue filters, type-to-search, and a right-hand **Skill Inspector** with `SKILL.md` preview and quick open/sync actions.
+  - **Configuration** (`Settings`): guided visual editor for `skills.toml` organized into four focused sub-tabs (**Machines & Rules**, **Repo-Linked Skills**, **External Packs**, **Agent Paths**) with plain-English helper callouts, live tier/agent pills, toggle switches, and inline add/remove forms.
+  - **Raw skills.toml** (`Settings`): dedicated full-page, read-only monospace preview of your live manifest with one-click reveal in Finder/file manager.
 - **Agent-native CLI (`--no-default-features` for headless servers)**:
   - Read: `skilldeck list --json`, `skilldeck show <name> --json`, `skilldeck doctor --json`, `skilldeck status --all --json`
   - Sync: `skilldeck sync [--pull] [--prune] [--external] [--replace-real] [--dry-run]`
