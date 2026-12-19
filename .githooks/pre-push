@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Pre-push secret scanner: scans full git history (or pushed commits) with gitleaks before pushing.
+set -euo pipefail
+
+if command -v gitleaks >/dev/null 2>&1; then
+  gitleaks detect --source . --redact --no-banner
+else
+  echo "[secret-hook] warn: gitleaks not installed (brew install gitleaks); skipping full-history scan" >&2
+fi

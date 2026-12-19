@@ -1,0 +1,59 @@
+# skills.example.toml — Copy to `skills.toml` in your skills repository
+#
+# In-repo skills under `skills/<tier>/<skill-name>/SKILL.md` are auto-discovered.
+
+[agents]
+agents = "~/.agents/skills"
+claude = "~/.claude/skills"
+codex  = "~/.codex/skills"
+gemini = "~/.gemini/skills"
+grok   = "~/.grok/skills"
+
+[hosts.default]
+match = "*"
+tiers = ["common", "personal", "local-only"]
+agents = ["agents", "claude", "codex", "gemini", "grok"]
+external = true
+
+[hosts.laptop]
+match = "*laptop*"
+tiers = ["common", "personal", "local-only"]
+agents = ["agents", "claude", "codex", "gemini", "grok"]
+external = true
+ssh = "my-laptop"
+
+[hosts.workstation]
+match = "*workstation*"
+tiers = ["common", "personal", "local-only"]
+agents = ["agents", "claude", "codex", "gemini", "grok"]
+external = true
+ssh = "my-workstation"
+bin = "~/.local/bin/skilldeck"
+consumers = [
+  { name = "openclaw", kind = "openclaw", config = "~/.openclaw/openclaw.json", tiers = ["common", "personal"] },
+]
+
+[hosts.server]
+match = "*server*"
+tiers = ["common"]
+agents = []
+external = false
+ssh = "user@my-server"
+bin = "~/.local/bin/skilldeck"
+repo_path = "~/skills"
+consumers = [
+  { name = "hermes", kind = "hermes", config = "~/.hermes/profiles/default/config.yaml", tiers = ["common"] },
+]
+
+# Skills whose source of truth lives in another git repository
+# (local_path wins when present; otherwise sparse-cloned into ~/.cache/skilldeck/repos/<name>)
+[[repo_skills]]
+name = "example-repo-skill"
+tier = "common"
+repo = "git@github.com:org/other-repo.git"
+path = "skills/example-repo-skill"
+local_path = "~/projects/other-repo/skills/example-repo-skill"
+
+# External 3rd-party skill packs installed via `npx skills add <source> -g -y`
+[[external]]
+source = "vercel-labs/skills"

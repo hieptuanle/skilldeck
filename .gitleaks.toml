@@ -1,0 +1,11 @@
+title = "skilldeck gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Ignore example placeholders and Cargo.lock hashes"
+paths = [
+  '''Cargo\.lock$''',
+  '''skills\.example\.toml$''',
+]
